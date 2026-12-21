@@ -76,6 +76,11 @@ int ts_feed(float x, float y, int n);
 int ts_feed_auto(int n);
 /* 惊鱼：从 (x,y) 散开 2.4 s（水母不受影响） */
 void ts_scare(float x, float y);
+/* ---- M3.12 触摸反馈（软件层：触点光环 + 抬指水波） ---- */
+/* 按住/移动时调用：在 (x,y) 显示触点光环（呼吸） */
+void ts_touch_press(float x, float y);
+/* 抬起时调用：触发扩散水波；kind: 0=点按(撒食) 1=滑动(惊鱼) 2=长按(暂停)，<0=仅取消触点 */
+void ts_touch_release(float x, float y, int kind);
 /* 暂停/继续模拟（触摸长按 2s 切换） */
 void ts_set_paused(bool paused);
 bool ts_is_paused(void);

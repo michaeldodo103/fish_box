@@ -221,6 +221,7 @@ static void touch_poll(void)
         if (++s_read_errs >= 25) {
             s_read_errs = 0;
             bsp_touch_release();
+            ts_touch_release(0.0f, 0.0f, -1); /* 取消触点反馈 */
             ESP_LOGW(TAG, "touch lost (read failed) -> re-probe");
         }
         return;
@@ -229,6 +230,9 @@ static void touch_poll(void)
     bool pressed = pt.pressed;
     uint16_t x = pt.x;
     uint16_t y = pt.y;
+    if (pressed) {
+        ts_touch_press((float)x, (float)y); /* 触点光环跟随手指 */
+    }
 
     int64_t now_ms = esp_timer_get_time() / 1000;
     static bool prev = false;
@@ -265,17 +269,20 @@ static void touch_poll(void)
     } else if (prev) {
         int64_t dur = now_ms - press_ms;
         if (moved >= 26.0f) {
-            /* 滑动：惊鱼（M3.11 验证 X 轴已恢复，直接用触点坐标） */
+            /* 滑动：惊鱼（冷色大波纹自触点扩散） */
             ts_scare(lx, ly);
+            ts_touch_release((float)lx, (float)ly, 1);
             ESP_LOGI(TAG, "TOUCH release: swipe %.0fpx %lldms -> scare at x=%u y=%u", moved,
                      (long long)dur, lx, ly);
         } else if (dur >= 2000) {
             ts_set_paused(!ts_is_paused());
+            ts_touch_release((float)lx, (float)ly, 2);
             ESP_LOGI(TAG, "TOUCH release: long press %lldms -> %s", (long long)dur,
                      ts_is_paused() ? "paused" : "resumed");
         } else {
-            /* 点按：在触点处撒食物（X 轴已恢复，无需中线兜底） */
+            /* 点按：在触点处撒食物，同时扩散撒食水波 */
             int n = ts_feed(lx, ly, 3);
+            ts_touch_release((float)lx, (float)ly, 0);
             ESP_LOGI(TAG, "TOUCH release: tap %lldms -> feed %d at x=%u y=%u", (long long)dur,
                      n, lx, ly);
         }

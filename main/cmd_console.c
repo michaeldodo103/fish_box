@@ -432,6 +432,21 @@ static int cmd_scare(int argc, char **argv)
     return 0;
 }
 
+/* 诊断：模拟触摸反馈（调外观/测开销）：tfx [x y kind]；kind 0=点按 1=滑动 2=长按，缺省 0 */
+static int cmd_tfx(int argc, char **argv)
+{
+    float x = (argc >= 3) ? (float)atof(argv[1]) : 180.0f;
+    float y = (argc >= 3) ? (float)atof(argv[2]) : 180.0f;
+    int kind = (argc >= 4) ? atoi(argv[3]) : 0;
+    if (kind < 0 || kind > 2) {
+        kind = 0;
+    }
+    ts_touch_press(x, y);
+    ts_touch_release(x, y, kind);
+    printf("tfx: ripple at %.0f,%.0f kind=%d\n", x, y, kind);
+    return 0;
+}
+
 static int cmd_pause(int argc, char **argv)
 {
     if (argc > 1) {
@@ -504,6 +519,7 @@ static const esp_console_cmd_t s_cmds[] = {
     {.command = "rotate", .help = "Auto theme rotation: rotate [sec|off] (default 600s)", .func = &cmd_rotate},
     {.command = "feed", .help = "Drop food: feed [n] or feed x y [n]", .func = &cmd_feed},
     {.command = "scare", .help = "Scare fish away: scare [x y]", .func = &cmd_scare},
+    {.command = "tfx", .help = "Touch feedback test: tfx [x y] [kind 0..2]", .func = &cmd_tfx},
     {.command = "pause", .help = "Pause/resume animation: pause [on|off]", .func = &cmd_pause},
     {.command = "cfg", .help = "Show/reset NVS settings: cfg [reset]", .func = &cmd_cfg},
     {.command = "key", .help = "Show BOOT pin level and event counters", .func = &cmd_key},

@@ -97,6 +97,14 @@ typedef struct {
 static food_t s_food[MAX_FOOD];
 static int s_food_eaten;
 static float s_scare_x = 180.0f, s_scare_y = 180.0f, s_scare_t;
+/* ---------- M3.12 触摸反馈状态 ---------- */
+static bool  s_tf_down;                 /* 手指按住中 */
+static float s_tf_x, s_tf_y;            /* 当前触点（屏幕像素） */
+static float s_tf_hold;                 /* 已按住时长（s） */
+static bool  s_tf_rip;                  /* 抬指水波活跃 */
+static float s_tf_rx, s_tf_ry, s_tf_rt; /* 抬指位置与经过时间 */
+static int   s_tf_kind;                 /* 0=点按 1=滑动 2=长按 */
+static float s_tf_anim;                 /* 呼吸相位（按真实时间走，暂停也动） */
 static bool s_paused;
 static bool s_render_on = true; /* 诊断用：false 时 ts_step 直接返回 */
 static bool s_cfg_ready; /* ts_init 完成前不写 NVS */
@@ -1200,6 +1208,177 @@ void ts_fg_blob(float cx, float cy, float rx, float ry, float ang, uint16_t col,
     fx_dirty(xa, ya, xb - xa + 1, yb - ya + 1);
 }
 
+/* ---------- M3.12 触摸反馈：触点光环 + 抬指水波（画在最上层） ---------- */
+/* 软圆环：圆心 (cx,cy)、半径 r、半厚 th、alpha a（0..255） */
+static void tf_ring(float cx, float cy, float r, float th, uint16_t col, int a)
+{
+    if (r < 1.0f || th < 0.4f || a <= 0) {
+        return;
+    }
+    int ix0 = (int)floorf(cx - r - th);
+    int ix1 = (int)ceilf(cx + r + th);
+    if (ix0 < 0) {
+        ix0 = 0;
+    }
+    if (ix1 > TS_W - 1) {
+        ix1 = TS_W - 1;
+    }
+    float r2 = r * r;
+    float inv_th = 1.0f / th;
+    for (int x = ix0; x <= ix1; x++) {
+        float dx = (float)x + 0.5f - cx;
+        float t = r2 - dx * dx;
+        if (t < 0.0f) {
+            continue;
+        }
+        float dy = sqrtf(t);
+        for (int sgn = -1; sgn <= 1; sgn += 2) {
+            float yc = cy + (float)sgn * dy;
+            int ya = (int)floorf(yc - th);
+            int yb = (int)ceilf(yc + th);
+            if (ya < 0) {
+                ya = 0;
+            }
+            if (yb > TS_H - 1) {
+                yb = TS_H - 1;
+            }
+            for (int y = ya; y <= yb; y++) {
+                float d = fabsf((float)y - yc) * inv_th;
+                float wgt = 1.0f - d * d;
+                if (wgt <= 0.0f) {
+                    continue;
+                }
+                int ia = (int)((float)a * wgt);
+                if (ia <= 0) {
+                    continue;
+                }
+                fg_blend(&ts_fb[(size_t)y * TS_W], x, col, ia > 255 ? 255 : ia);
+            }
+        }
+    }
+}
+
+/* 软圆点：触摸点标记 */
+static void tf_dot(float cx, float cy, float rd, uint16_t col, int a)
+{
+    int x0 = (int)floorf(cx - rd), x1 = (int)ceilf(cx + rd);
+    int y0 = (int)floorf(cy - rd), y1 = (int)ceilf(cy + rd);
+    if (x0 < 0) {
+        x0 = 0;
+    }
+    if (y0 < 0) {
+        y0 = 0;
+    }
+    if (x1 > TS_W - 1) {
+        x1 = TS_W - 1;
+    }
+    if (y1 > TS_H - 1) {
+        y1 = TS_H - 1;
+    }
+    float inv_r2 = 1.0f / (rd * rd);
+    for (int y = y0; y <= y1; y++) {
+        uint16_t *row = &ts_fb[(size_t)y * TS_W];
+        float dy = (float)y - cy;
+        for (int x = x0; x <= x1; x++) {
+            float dx = (float)x - cx;
+            float q = (dx * dx + dy * dy) * inv_r2;
+            if (q >= 1.0f) {
+                continue;
+            }
+            fg_blend(row, x, col, (int)((float)a * (1.0f - q)));
+        }
+    }
+}
+
+static void tf_dirty_box(float cx, float cy, float ext)
+{
+    int xa = (int)floorf(cx - ext), ya = (int)floorf(cy - ext);
+    int xb = (int)ceilf(cx + ext), yb = (int)ceilf(cy + ext);
+    if (xa < 0) {
+        xa = 0;
+    }
+    if (ya < 0) {
+        ya = 0;
+    }
+    if (xb > TS_W - 1) {
+        xb = TS_W - 1;
+    }
+    if (yb > TS_H - 1) {
+        yb = TS_H - 1;
+    }
+    if (xb >= xa && yb >= ya) {
+        ts_add_rect(xa, ya, xb - xa + 1, yb - ya + 1);
+    }
+}
+
+/* 逐帧绘制触摸反馈；无按压且水波已结束时零开销 */
+static void draw_touch_fx(float dt)
+{
+    if (dt > 0.1f) {
+        dt = 0.1f;
+    }
+    if (!s_tf_down && !s_tf_rip) {
+        return;
+    }
+    s_tf_anim += dt;
+    uint16_t c_ui = ts_dim565(ts_rgb565i(236, 250, 255), 242);
+    uint16_t c_warm = ts_dim565(ts_rgb565i(255, 240, 214), 242);
+    uint16_t c_cool = ts_dim565(ts_rgb565i(172, 224, 255), 242);
+
+    if (s_tf_down) {
+        s_tf_hold += dt;
+        float pulse = 0.5f + 0.5f * fg_fsin(s_tf_anim * 7.5f);
+        float r = 11.0f + 2.2f * pulse;
+        tf_dot(s_tf_x, s_tf_y, 3.8f, c_ui, 150);
+        tf_ring(s_tf_x, s_tf_y, r, 1.7f, c_ui, 105 + (int)(60.0f * pulse));
+        tf_ring(s_tf_x, s_tf_y, r + 5.5f, 1.2f, c_ui, 52);
+        tf_dirty_box(s_tf_x, s_tf_y, r + 8.5f);
+    }
+    if (s_tf_rip) {
+        s_tf_rt += dt;
+        float T = (s_tf_kind == 1) ? 0.42f : 0.55f;
+        if (s_tf_rt >= T) {
+            s_tf_rip = false;
+        } else {
+            float u = s_tf_rt / T;
+            float om = 1.0f - u;
+            float e = 1.0f - om * om; /* ease-out */
+            uint16_t col = c_ui;
+            float rmax = 42.0f;
+            float th0 = 1.7f;
+            int a0 = 185;
+            if (s_tf_kind == 1) {
+                col = c_cool;
+                rmax = 58.0f;
+                th0 = 2.3f;
+                a0 = 190;
+            } else if (s_tf_kind == 2) {
+                col = c_warm;
+                rmax = 46.0f;
+                th0 = 1.9f;
+                a0 = 170;
+            }
+            float r1 = 5.0f + rmax * e;
+            float th1 = th0 * (0.55f + 0.45f * om);
+            int a1 = (int)((float)a0 * om * sqrtf(om));
+            tf_ring(s_tf_rx, s_tf_ry, r1, th1, col, a1);
+            tf_dirty_box(s_tf_rx, s_tf_ry, r1 + th1 + 2.5f);
+            float t2 = s_tf_rt - 0.10f;
+            float T2 = T - 0.10f;
+            if (t2 > 0.0f && t2 < T2) {
+                float u2 = t2 / T2;
+                float om2 = 1.0f - u2;
+                float e2 = 1.0f - om2 * om2;
+                float r2 = 4.0f + rmax * 0.62f * e2;
+                float th2 = th0 * (0.50f + 0.40f * om2);
+                int a2 = (int)((float)a0 * 0.55f * om2 * sqrtf(om2));
+                tf_ring(s_tf_rx, s_tf_ry, r2, th2, col, a2);
+                tf_dirty_box(s_tf_rx, s_tf_ry, r2 + th2 + 2.5f);
+            }
+        }
+    }
+}
+
 /* ---------- 顶部水面波光带：透视排布（上密下疏、上窄下宽）的波状亮带 ---------- */
 static void draw_ripples(int b256)
 {
@@ -1571,6 +1750,37 @@ void ts_scare(float x, float y)
     s_scare_t = SCARE_SEC;
 }
 
+void ts_touch_press(float x, float y)
+{
+    if (!s_ready) {
+        return;
+    }
+    if (!s_tf_down) {
+        s_tf_hold = 0.0f;
+        s_tf_down = true;
+    }
+    s_tf_x = x;
+    s_tf_y = y;
+}
+
+void ts_touch_release(float x, float y, int kind)
+{
+    if (!s_ready) {
+        return;
+    }
+    s_tf_down = false;
+    s_tf_hold = 0.0f;
+    if (kind < 0 || kind > 2) {
+        s_tf_rip = false; /* 仅取消触点，不产生水波 */
+        return;
+    }
+    s_tf_rip = true;
+    s_tf_rx = x;
+    s_tf_ry = y;
+    s_tf_rt = 0.0f;
+    s_tf_kind = kind;
+}
+
 void ts_set_paused(bool paused)
 {
     s_paused = paused;
@@ -1782,6 +1992,10 @@ static void apply_theme(int idx)
         s_food[i].alive = false;
     }
     s_scare_t = 0.0f;
+    s_tf_down = false;
+    s_tf_rip = false;
+    s_tf_hold = 0.0f;
+    s_tf_rt = 0.0f;
     cfg_save();
     ESP_LOGI(TAG, "theme [%d] %s (%s): %d fish, %d bubbles, %d plants, bg=%s", idx,
              s_theme->id, s_theme->name, s_nfish, s_nbub, s_theme->n_plants,
@@ -1814,6 +2028,10 @@ esp_err_t ts_init(void)
     memset(s_food, 0, sizeof(s_food));
     s_food_eaten = 0;
     s_scare_t = 0.0f;
+    s_tf_down = false;
+    s_tf_rip = false;
+    s_tf_hold = 0.0f;
+    s_tf_rt = 0.0f;
     s_paused = false;
     cfg_load(); /* 读取上次主题/昼夜/日长/轮换（无则默认） */
     s_ready = true;
@@ -2124,6 +2342,8 @@ void ts_step(float dt)
         s_fg_have = false;
     }
     int64_t t_fs1 = esp_timer_get_time();
+    /* 触摸反馈叠在最上层（触点光环 / 抬指水波）；无交互时零开销 */
+    draw_touch_fx(dt);
     s_acc_t[PH_WEEDS] += t_wd1 - t_rs1;
     s_acc_t[PH_BUBBLES] += t_bb1 - t_wd1;
     s_acc_t[PH_FISH] += t_fg0 - t_bb1;
