@@ -1,0 +1,217 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="840" viewBox="0 0 1280 840" font-family="'Microsoft YaHei','Noto Sans SC','PingFang SC',sans-serif">
+  <defs>
+    <linearGradient id="aq" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1a6d72"/><stop offset="0.55" stop-color="#0e4a55"/><stop offset="1" stop-color="#082a33"/>
+    </linearGradient>
+    <linearGradient id="lensG" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#cfeef7" stop-opacity="0.95"/><stop offset="1" stop-color="#8fd0e6" stop-opacity="0.78"/>
+    </linearGradient>
+    <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#2b3540"/>
+    </marker>
+  </defs>
+  <rect width="1280" height="840" fill="#fbfaf7"/>
+
+  <!-- 标题 -->
+  <text x="40" y="38" font-size="22" font-weight="700" fill="#1f262c">M4 方案 A 细化 · 单透镜放大腔（A3′ 轴向剖面）</text>
+  <text x="40" y="62" font-size="12.5" fill="#5c6873">单位 mm ｜ 窗 60 方 R4 + 内遮光圆孔 Φ56 ｜ 镜片 Φ75 f=80 非球面平凸（凸面朝外）｜ m=2.6，d=49.2 → 缸体深 82 / 基座 96 / 整机 92×96×106（★ 待镜片实物回填）</text>
+
+  <!-- 剖面框 -->
+  <rect x="30" y="80" width="920" height="420" rx="10" fill="#ffffff" stroke="#ddd9d0"/>
+
+  <!-- 外壳基底 -->
+  <text x="626" y="196" font-size="10.5" fill="#5c6873">← 观看侧：眼在左，距窗</text>
+  <text x="626" y="210" font-size="10.5" fill="#5c6873">35–50 cm 正视（眼盒 ±39 mm）</text>
+
+  <!-- 基座 -->
+  <rect x="43.6" y="402.8" width="660" height="67.2" rx="2" fill="#e6e2d8" stroke="#2b3540" stroke-width="1.5"/>
+  <!-- 主板 -->
+  <rect x="270" y="421" width="410" height="17" rx="2" fill="#2f6b5f" stroke="#20493f"/>
+  <text x="475" y="433" text-anchor="middle" font-size="10" fill="#eaf4f1">ESP32-S3 主板平放（沿用 v0.1）</text>
+  <!-- Type-C 后出口 -->
+  <rect x="694.6" y="438" width="9" height="16" fill="#fbfaf7" stroke="#2b3540"/>
+  <text x="700" y="463" text-anchor="end" font-size="9.5" fill="#5c6873">Type-C 沉口 z=96（基座后面）</text>
+
+  <!-- 缸体主壳外轮廓 -->
+  <rect x="70" y="173.2" width="541.2" height="229.6" rx="3" fill="#dcd7cb" stroke="#2b3540" stroke-width="1.6"/>
+  <!-- 内腔（白） -->
+  <rect x="95.1" y="179.9" width="500.3" height="216.2" fill="#ffffff"/>
+  <!-- 后盖 -->
+  <rect x="595.4" y="173.2" width="15.8" height="229.6" fill="#cfc9bb" stroke="#2b3540" stroke-width="1.2"/>
+  <!-- 后盖散热槽 -->
+  <line x1="603.3" y1="200" x2="603.3" y2="210" stroke="#8b8577" stroke-width="2"/>
+  <line x1="603.3" y1="216" x2="603.3" y2="226" stroke="#8b8577" stroke-width="2"/>
+  <line x1="603.3" y1="232" x2="603.3" y2="242" stroke="#8b8577" stroke-width="2"/>
+
+  <!-- 前框正面（z 0..3.8 区域） -->
+  <rect x="70" y="173.2" width="25.1" height="229.6" fill="#cfc9bb" stroke="#2b3540" stroke-width="1.2"/>
+  <!-- 60 方窗开口（正面 0..0.8 开口，上下是前框） -->
+  <rect x="70" y="204" width="5.3" height="168" fill="#fbfaf7" stroke="#2b3540" stroke-width="1"/>
+  <!-- 亚克力窗片 62 方 x 3.0 -->
+  <rect x="75.3" y="201.2" width="19.8" height="173.6" fill="#bfe6f2" fill-opacity="0.72" stroke="#3f8fa8" stroke-width="1.2"/>
+
+  <!-- 镜筒舱（前框内腔 Φ80.8，虚线） -->
+  <rect x="95.1" y="174.9" width="93.7" height="226.2" fill="none" stroke="#0e7c7b" stroke-width="1" stroke-dasharray="5 4"/>
+
+  <!-- 中筒：法兰 + 筒壁 -->
+  <rect x="95.7" y="167.6" width="8.6" height="15.8" fill="#b9bfc8" stroke="#3a4550" stroke-width="1"/>
+  <rect x="95.7" y="392.6" width="8.6" height="15.8" fill="#b9bfc8" stroke="#3a4550" stroke-width="1"/>
+  <rect x="104.3" y="175.7" width="71.3" height="7.5" fill="#c9ced6" stroke="#3a4550" stroke-width="1"/>
+  <rect x="104.3" y="392.8" width="71.3" height="7.5" fill="#c9ced6" stroke="#3a4550" stroke-width="1"/>
+
+  <!-- 内遮光圈 ID56（窗后 z3.8..4.8） -->
+  <rect x="95.1" y="201.2" width="6.6" height="8.4" fill="#20252a"/>
+  <rect x="95.1" y="366.4" width="6.6" height="8.4" fill="#20252a"/>
+
+  <!-- 前压圈 ID67（z4.0..5.2） -->
+  <rect x="96.4" y="183" width="7.9" height="11.2" fill="#4a5560"/>
+  <rect x="96.4" y="381.8" width="7.9" height="11.2" fill="#4a5560"/>
+
+  <!-- 镜片：平凸，凸面朝左（外），后表面平 -->
+  <path d="M151.2 183 Q 58.8 288 151.2 393 Z" fill="url(#lensG)" stroke="#0b6b86" stroke-width="1.6"/>
+  <line x1="151.2" y1="183" x2="151.2" y2="393" stroke="#0b6b86" stroke-width="1.6"/>
+
+  <!-- 屏玻璃 + 亮区 -->
+  <rect x="452.8" y="221.5" width="23.1" height="133" fill="#101c22" stroke="#2b3540" stroke-width="1.2"/>
+  <rect x="456.5" y="234.6" width="15.5" height="106.8" fill="#0e7c7b"/>
+  <!-- 模组 -->
+  <rect x="475.9" y="218" width="56.1" height="140" rx="3" fill="#26343e" stroke="#2b3540" stroke-width="1.1"/>
+  <!-- 泡棉垫环（玻璃前 0.7） -->
+  <rect x="448" y="209.6" width="4.8" height="16.8" fill="#3d7a55"/>
+  <rect x="448" y="349.6" width="4.8" height="16.8" fill="#3d7a55"/>
+  <!-- 屏托环 -->
+  <rect x="532" y="206.8" width="15.8" height="19.6" fill="#b9bfc8" stroke="#3a4550" stroke-width="1"/>
+  <rect x="532" y="349.6" width="15.8" height="19.6" fill="#b9bfc8" stroke="#3a4550" stroke-width="1"/>
+
+  <!-- GH 线走线 -->
+  <path d="M488 362 C 488 384, 505 388, 522 388 L 566 388 C 580 388, 585 392, 588 398" fill="none" stroke="#b0571e" stroke-width="2.2" stroke-linecap="round"/>
+  <text x="555" y="376" font-size="9.5" fill="#b0571e">10P GH 线</text>
+
+  <!-- 尺寸标注 -->
+  <g stroke="#2b3540" stroke-width="1" fill="none">
+    <line x1="43.6" y1="106" x2="703.6" y2="106" marker-start="url(#ar)" marker-end="url(#ar)"/>
+    <line x1="43.6" y1="112" x2="43.6" y2="120"/><line x1="703.6" y1="112" x2="703.6" y2="120"/>
+    <line x1="70" y1="130" x2="611.2" y2="130" marker-start="url(#ar)" marker-end="url(#ar)"/>
+    <line x1="70" y1="126" x2="70" y2="150"/><line x1="611.2" y1="126" x2="611.2" y2="150"/>
+    <line x1="790" y1="173.2" x2="790" y2="470" marker-start="url(#ar)" marker-end="url(#ar)"/>
+    <line x1="781" y1="173.2" x2="799" y2="173.2"/><line x1="781" y1="470" x2="799" y2="470"/>
+    <line x1="111" y1="204" x2="111" y2="372" marker-start="url(#ar)" marker-end="url(#ar)"/>
+    <line x1="107" y1="204" x2="124" y2="204"/><line x1="107" y1="372" x2="124" y2="372"/>
+  </g>
+  <text x="373.6" y="102" text-anchor="middle" font-size="11" font-weight="600" fill="#1f262c">基座深 96（前缩 4 / 后伸 14）</text>
+  <text x="340.6" y="126" text-anchor="middle" font-size="11" font-weight="600" fill="#1f262c">缸体深 82（窗面 → 后盖外）</text>
+  <text x="803" y="325" font-size="11" font-weight="600" fill="#1f262c" transform="rotate(90 803 325)">整机高 106</text>
+  <text x="121" y="290" font-size="10.5" font-weight="600" fill="#1f262c">60 方窗</text>
+
+  <!-- 镜片 d 标注（置于空气腔内） -->
+  <g stroke="#0b6b86" stroke-width="1" fill="none">
+    <line x1="153" y1="358" x2="450" y2="358" marker-start="url(#ar)" marker-end="url(#ar)"/>
+    <line x1="153" y1="350" x2="153" y2="366"/><line x1="450" y1="350" x2="450" y2="366"/>
+  </g>
+  <text x="301" y="350" text-anchor="middle" font-size="10.5" font-weight="600" fill="#0b6b86">空气腔 d = 49.2（主面 z 8.8 → 屏玻璃前 z 58.0）</text>
+
+  <!-- 编号点 -->
+  <g font-size="10" font-weight="700" fill="#0e7c7b" text-anchor="middle">
+    <circle cx="85" cy="250" r="8.5" fill="#ffffff" stroke="#0e7c7b"/><text x="85" y="253.5">①</text>
+    <circle cx="101" cy="219" r="8" fill="#ffffff" stroke="#0e7c7b"/><text x="101" y="222.5">②</text>
+    <circle cx="101" cy="190" r="8" fill="#ffffff" stroke="#0e7c7b"/><text x="101" y="193.5">④</text>
+    <circle cx="134" cy="266" r="8.5" fill="#ffffff" stroke="#0e7c7b"/><text x="134" y="269.5">③</text>
+    <circle cx="160" cy="396.5" r="8.5" fill="#ffffff" stroke="#0e7c7b"/><text x="160" y="400">⑤</text>
+    <circle cx="300" cy="288" r="8.5" fill="#ffffff" stroke="#0e7c7b"/><text x="300" y="291.5">⑥</text>
+    <circle cx="466" cy="270" r="8.5" fill="#ffffff" stroke="#0e7c7b"/><text x="466" y="273.5">⑦</text>
+    <circle cx="506" cy="300" r="8" fill="#ffffff" stroke="#0e7c7b"/><text x="506" y="303.5">⑧</text>
+    <circle cx="540" cy="216" r="8" fill="#ffffff" stroke="#0e7c7b"/><text x="540" y="219.5">⑨</text>
+    <circle cx="566" cy="300" r="8.5" fill="#ffffff" stroke="#0e7c7b"/><text x="566" y="303.5">⑩</text>
+    <circle cx="603" cy="266" r="8" fill="#ffffff" stroke="#0e7c7b"/><text x="603" y="269.5">⑪</text>
+    <circle cx="330" cy="440" r="8.5" fill="#ffffff" stroke="#0e7c7b"/><text x="330" y="443.5">⑫</text>
+  </g>
+  <text x="70" y="490" font-size="9.5" fill="#5c6873">z=0 在外壳正面，向右为内（轴向比例 6.6 px/mm，纵向 2.8 px/mm，非等比）</text>
+
+  <!-- 右上：三种窗形 -->
+  <rect x="962" y="80" width="288" height="420" rx="10" fill="#ffffff" stroke="#ddd9d0"/>
+  <text x="978" y="104" font-size="13" font-weight="700" fill="#1f262c">三种窗形（正面看）</text>
+  <text x="978" y="122" font-size="10.5" fill="#5c6873">窗形越“圆”，满窗所需倍率越低、镜片越小</text>
+
+  <!-- A3' 卡片 -->
+  <g>
+    <rect x="976" y="136" width="88" height="88" rx="6" fill="#101c22"/>
+    <circle cx="1020" cy="180" r="41" fill="url(#aq)"/>
+    <circle cx="1020" cy="180" r="41" fill="none" stroke="#0e7c7b" stroke-width="1.2"/>
+    <path d="M1002 176 q8 -7 16 0 q-8 6 -16 0z" fill="#f6a24b"/>
+    <path d="M1010 196 q7 -6 14 0 q-7 5 -14 0z" fill="#e8654f"/>
+    <circle cx="1038" cy="162" r="2.2" fill="#d9f3f7" fill-opacity="0.8"/>
+    <circle cx="1032" cy="150" r="1.6" fill="#d9f3f7" fill-opacity="0.7"/>
+    <text x="1076" y="152" font-size="12.5" font-weight="700" fill="#0e7c7b">A3′ 首选 · 圆孔 Φ56</text>
+    <text x="1076" y="169" font-size="10.5" fill="#1f262c">60 方窗 R4 不变 + 内遮光 Φ56</text>
+    <text x="1076" y="185" font-size="10.5" fill="#1f262c">镜片 Φ75 f80 · m=2.6 · d=49.2</text>
+    <text x="1076" y="201" font-size="10.5" fill="#5c6873">眼盒 ±39 · 缸 82 / 基座 96</text>
+    <text x="1076" y="217" font-size="10.5" fill="#5c6873">对 v0.1 改动最小，镜片好买</text>
+  </g>
+  <!-- A2 卡片 -->
+  <g>
+    <rect x="976" y="252" width="88" height="88" rx="6" fill="#101c22"/>
+    <rect x="982" y="258" width="76" height="76" rx="25" fill="url(#aq)" stroke="#0e7c7b" stroke-width="1.2"/>
+    <path d="M1006 288 q9 -8 18 0 q-9 7 -18 0z" fill="#f6a24b"/>
+    <circle cx="1044" cy="272" r="2.2" fill="#d9f3f7" fill-opacity="0.8"/>
+    <text x="1076" y="268" font-size="12.5" font-weight="700" fill="#1f262c">A2 备选 · 圆角方 R20</text>
+    <text x="1076" y="285" font-size="10.5" fill="#1f262c">四角收圆，画面最“方”最大</text>
+    <text x="1076" y="301" font-size="10.5" fill="#1f262c">镜片 Φ80 f80 · m=3.0 · d=53.3</text>
+    <text x="1076" y="317" font-size="10.5" fill="#5c6873">眼盒 ±24（30 cm ±9）· 缸 87</text>
+    <text x="1076" y="333" font-size="10.5" fill="#5c6873">Φ80 触 CA90% 边界，须试片</text>
+  </g>
+  <!-- A1 卡片 -->
+  <g>
+    <rect x="976" y="368" width="88" height="88" rx="6" fill="#101c22"/>
+    <rect x="982" y="374" width="76" height="76" rx="5" fill="url(#aq)" stroke="#0e7c7b" stroke-width="1.2"/>
+    <path d="M1008 406 q9 -8 18 0 q-9 7 -18 0z" fill="#f6a24b"/>
+    <text x="1076" y="384" font-size="12.5" font-weight="700" fill="#b0571e">A1 不推荐 · 纯方窗四角</text>
+    <text x="1076" y="401" font-size="10.5" fill="#1f262c">四角全露 → r=39.9 → 需 m≥3.7</text>
+    <text x="1076" y="417" font-size="10.5" fill="#1f262c">镜片 Φ100 + 机身加宽到 ≈112</text>
+    <text x="1076" y="433" font-size="10.5" fill="#5c6873">眼盒 ±17（30 cm ±3）· 缸 93</text>
+    <text x="1076" y="449" font-size="10.5" fill="#5c6873">非标贵、整机变胖、清晰度最差</text>
+  </g>
+  <text x="978" y="478" font-size="10.5" fill="#5c6873">判据：19.08·m ≥ r·(L+w+s′)/(L+w)</text>
+
+  <!-- 左下：图例 -->
+  <rect x="30" y="518" width="600" height="304" rx="10" fill="#ffffff" stroke="#ddd9d0"/>
+  <text x="48" y="542" font-size="13" font-weight="700" fill="#1f262c">A3′ 轴向层序（z=0 外壳正面，★ 随镜片实物回填）</text>
+  <g font-size="11" fill="#1f262c">
+    <text x="48" y="566">① 亚克力窗片 62×62×3.0（z 0.8–3.8，内凹 0.8）</text>
+    <text x="48" y="588">② 内遮光圈 ID Φ56（z 3.8–4.8；可见黑边每边 2）</text>
+    <text x="48" y="610">③ 镜片 Φ75 f=80 非球面，凸面朝外（顶点 z 5.3，★厚 7）</text>
+    <text x="48" y="632">④ 前压圈 OD Φ79.6 / ID Φ67 / 厚 1.2（压镜边 4）</text>
+    <text x="48" y="654">⑤ 中筒 Φ80.2 滑入舱 Φ80.8，垫片调焦 ±1.5 后 3×M2 锁</text>
+    <text x="48" y="676">⑥ 空气腔 d=49.2（主面 z 8.8 → 屏玻璃前 z 58.0）</text>
+    <text x="48" y="698">⑦ 圆屏玻璃 44.32×3.5，亮区 Φ38.16 居中</text>
+    <text x="48" y="720">⑧ 圆底板 + GH 座 + 线弯 ≤12（★ 实测）</text>
+    <text x="48" y="742">⑨ 屏托环 Φ58×2.4 + 0.7 泡棉垫环，3×M2（走线缺口 14）</text>
+    <text x="48" y="764">⑩ 走线腔 9.6（z 70.0–79.6）</text>
+    <text x="48" y="786">⑪ 后盖 2.4 + 背面散热槽，4×M2.5 合盖</text>
+    <text x="48" y="808">⑫ 基座 92×96×24：板 / Type-C / 顶键 / 线槽沿用 v0.1</text>
+  </g>
+
+  <!-- 右下：对比表 -->
+  <rect x="646" y="518" width="604" height="304" rx="10" fill="#ffffff" stroke="#ddd9d0"/>
+  <text x="664" y="542" font-size="13" font-weight="700" fill="#1f262c">三变体参数（f=80，视距 L=400，★ 待实物标定）</text>
+  <!-- 表头 -->
+  <rect x="660" y="552" width="576" height="24" fill="#f1eee7" rx="3"/>
+  <g font-size="10.5" font-weight="700" fill="#1f262c">
+    <text x="668" y="568">项</text>
+    <text x="806" y="568" fill="#0e7c7b">A3′ 圆孔 Φ56</text>
+    <text x="936" y="568">A2 圆角方 R20</text>
+    <text x="1074" y="568">A1 纯方窗 R4</text>
+  </g>
+  <g font-size="10.5" fill="#1f262c">
+    <text x="668" y="596">窗最远半径 r</text><text x="806" y="596">28.0</text><text x="936" y="596">34.1</text><text x="1074" y="596">39.9</text>
+    <text x="668" y="619">镜片（名义）</text><text x="806" y="619">Φ75 f80 非球面</text><text x="936" y="619">Φ80 f80（临界）</text><text x="1074" y="619">Φ100 + 宽 112</text>
+    <text x="668" y="642">m ／ d</text><text x="806" y="642">2.6 ／ 49.2</text><text x="936" y="642">3.0 ／ 53.3</text><text x="1074" y="642">3.7 ／ 58.4</text>
+    <text x="668" y="665">眼盒 @40 cm（30 cm）</text><text x="806" y="665">±39（±23）</text><text x="936" y="665">±24（±9）</text><text x="1074" y="665">±17（±3）</text>
+    <text x="668" y="688">可见屏径 / 像素</text><text x="806" y="688">Φ28.4 ／ 268 px</text><text x="936" y="688">Φ31.8 ／ 300 px</text><text x="1074" y="688">Φ33.2 ／ 313 px</text>
+    <text x="668" y="711">窗上像素 ／ 视角</text><text x="806" y="711">0.209 mm ／ 1.8′</text><text x="936" y="711">0.227 mm ／ 2.0′</text><text x="1074" y="711">0.255 mm ／ 2.2′</text>
+    <text x="668" y="734">缸体 / 基座深</text><text x="806" y="734">82 ／ 96</text><text x="936" y="734">87 ／ 101</text><text x="1074" y="734">93 ／ 107</text>
+    <text x="668" y="757">画面放大（对 Φ38.16）</text><text x="806" y="757">1.47× / 面积 2.15×</text><text x="936" y="757">1.57× / 2.5×</text><text x="1074" y="757">1.57× / 2.5×</text>
+  </g>
+  <line x1="660" y1="770" x2="1236" y2="770" stroke="#ddd9d0"/>
+  <text x="668" y="790" font-size="10.5" fill="#5c6873">更正：m≥2.224 是无限远正视值；桌面 L=400 下窗边需像半径 ×1.33–1.41，故纯方窗必须 m≥3.0–3.7 且镜片≈窗对角线。</text>
+  <text x="668" y="808" font-size="10.5" fill="#5c6873">亮度：500 × 窗片 0.92 × 镜片 0.92 ≈ 425 cd/m²（虚像）；凸面朝外、平面朝屏。</text>
+</svg>

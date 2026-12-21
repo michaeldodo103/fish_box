@@ -1,0 +1,201 @@
+#include <math.h>
+
+#include "esp_log.h"
+#include "tank_scene_internal.h"
+#include "tank_theme.h"
+
+/* 日式主题（theme 3）：素材底图 jp_bg（枯山水石组 + 石灯笼 + 樱枝 + 苔地）
+ * 动态：左侧竹 2 根、飘落樱花瓣 12 片、气泡 4、锦鲤 2 条 + 青鳉 4 条；夜晚石灯笼暖光 */
+
+static const char *TAG = "theme_japanese";
+
+#define N_BAMBOO 2
+#define N_PETALS 12
+#define JP_LANTERN_X 314
+#define JP_LANTERN_Y 207
+#define JP_BAMBOO_BASE_Y 326
+
+typedef struct {
+    float bx, h, amp, phase;
+} bamboo_t;
+
+typedef struct {
+    float x0, y0, vy, vx, phase, sway;
+} petal_t;
+
+static bamboo_t s_bam[N_BAMBOO];
+static petal_t s_pet[N_PETALS];
+static bool s_warned;
+
+static void japanese_init(void)
+{
+    for (int i = 0; i < N_BAMBOO; i++) {
+        bamboo_t *b = &s_bam[i];
+        b->bx = (i == 0) ? 38.0f : 56.0f;
+        b->h = (i == 0) ? 84.0f + ts_frand() * 10.0f : 68.0f + ts_frand() * 8.0f;
+        b->amp = 4.0f + ts_frand() * 2.5f;
+        b->phase = ts_frand() * 2.0f * TS_PI;
+    }
+    for (int i = 0; i < N_PETALS; i++) {
+        petal_t *p = &s_pet[i];
+        p->x0 = 112.0f + ts_frand() * 236.0f;
+        p->y0 = ts_frand() * 280.0f;
+        p->vy = 14.0f + ts_frand() * 14.0f;
+        p->vx = -(2.0f + ts_frand() * 4.0f);
+        p->phase = ts_frand() * 2.0f * TS_PI;
+        p->sway = 4.0f + ts_frand() * 5.0f;
+    }
+}
+
+static void draw_bamboo(int b256)
+{
+    uint16_t c_dark = ts_dim565(ts_rgb565i(34, 58, 40), b256);
+    uint16_t c_mid = ts_dim565(ts_rgb565i(62, 98, 58), b256);
+    uint16_t c_node = ts_dim565(ts_rgb565i(120, 140, 84), b256);
+    uint16_t c_lit = ts_dim565(ts_rgb565i(98, 130, 76), b256);
+    uint16_t c_leaf = ts_dim565(ts_rgb565i(52, 90, 52), b256);
+
+    for (int s = 0; s < N_BAMBOO; s++) {
+        const bamboo_t *b = &s_bam[s];
+        int n = (int)b->h;
+        int minx = 9999, maxx = -9999;
+        for (int i = 0; i <= n; i++) {
+            float f = (float)i / (float)n;
+            float bend = b->amp * f * f;
+            int px = (int)lroundf(b->bx + ts_wsinf(ts_t * 0.7f + b->phase + f * 1.2f) * bend);
+            int py = JP_BAMBOO_BASE_Y - i;
+            if (px < minx) {
+                minx = px;
+            }
+            if (px > maxx) {
+                maxx = px;
+            }
+            bool node = (i > 0 && (i % 24) == 0);
+            uint16_t c = node ? c_node : c_mid;
+            ts_put_px(px - 1, py, c_dark);
+            ts_put_px(px, py, c);
+            ts_put_px(px + 1, py, c_mid);
+            if (node) {
+                ts_put_px(px - 2, py, c_node);
+                ts_put_px(px + 2, py, c_node);
+            }
+            if (f > 0.40f && (i % 28) == 10) {
+                int side = (((i / 28) + s) & 1) ? 1 : -1;
+                for (int k = 1; k <= 6; k++) {
+                    int lx = px + side * (1 + k);
+                    int ly = py - (k * 2) / 3;
+                    ts_put_px(lx, ly, (k < 3) ? c_lit : c_leaf);
+                    if (k < 4) {
+                        ts_put_px(lx, ly + 1, c_leaf);
+                    }
+                    if (k < 2) {
+                        ts_put_px(lx, ly - 1, c_lit);
+                    }
+                }
+            }
+        }
+        ts_add_rect(minx - 10, JP_BAMBOO_BASE_Y - n - 14, (maxx - minx) + 22, n + 20);
+    }
+}
+
+static void draw_petals(int b256)
+{
+    uint16_t c_pink = ts_dim565(ts_rgb565i(248, 176, 198), b256);
+    uint16_t c_light = ts_dim565(ts_rgb565i(255, 226, 236), b256);
+    for (int i = 0; i < N_PETALS; i++) {
+        const petal_t *p = &s_pet[i];
+        float span = 262.0f;
+        float tau = fmodf(p->y0 / p->vy + ts_t, span / p->vy);
+        float y = 28.0f + p->vy * tau;
+        float x = p->x0 + p->vx * tau + ts_wsinf(ts_t * 1.4f + p->phase) * p->sway;
+        float dx = x - 180.0f;
+        float dy = y - 180.0f;
+        if (dx * dx + dy * dy > 172.0f * 172.0f) {
+            continue;
+        }
+        int ix = (int)lroundf(x);
+        int iy = (int)lroundf(y);
+        ts_put_px(ix, iy, c_light);
+        ts_put_px(ix + 1, iy, c_pink);
+        ts_put_px(ix + 1, iy + 1, c_pink);
+        ts_put_px(ix + 2, iy + 1, c_light);
+        ts_add_rect(ix - 1, iy - 1, 5, 4);
+    }
+}
+
+static void japanese_draw_plants(int b256)
+{
+    draw_bamboo(b256);
+    draw_petals(b256);
+}
+
+static float japanese_bubble_floor(float x)
+{
+    return 296.0f + (float)((int)x & 3);
+}
+
+static const fish_spec_t k_japanese_fish[] = {
+    /* 红白锦鲤（慢游） */
+    {48, 20, 16.0f, 0xFFFF, TS_RGB(232, 232, 224), TS_RGB(250, 150, 110), TS_RGB(232, 34, 34),
+     FISH_SHAPE_KOI, FISH_PAT_KOHACU},
+    /* 黄金锦鲤 */
+    {44, 19, 15.0f, TS_RGB(255, 202, 44), TS_RGB(255, 236, 142), TS_RGB(255, 168, 40), 0xFFFF,
+     FISH_SHAPE_KOI, FISH_PAT_GOLD},
+    /* 青鳉 4 条：青背银腹细长小鱼 */
+    {24, 10, 30.0f, TS_RGB(74, 128, 140), TS_RGB(232, 238, 232), TS_RGB(176, 208, 208), TS_RGB(214, 226, 214),
+     FISH_SHAPE_SLIM, FISH_PAT_MEDAKA},
+    {23, 10, 32.0f, TS_RGB(74, 128, 140), TS_RGB(232, 238, 232), TS_RGB(176, 208, 208), TS_RGB(214, 226, 214),
+     FISH_SHAPE_SLIM, FISH_PAT_MEDAKA},
+    {25, 10, 28.0f, TS_RGB(86, 138, 146), TS_RGB(236, 240, 234), TS_RGB(182, 212, 212), TS_RGB(220, 230, 220),
+     FISH_SHAPE_SLIM, FISH_PAT_MEDAKA},
+    {22, 9, 34.0f, TS_RGB(86, 138, 146), TS_RGB(236, 240, 234), TS_RGB(182, 212, 212), TS_RGB(220, 230, 220),
+     FISH_SHAPE_SLIM, FISH_PAT_MEDAKA},
+};
+
+static void japanese_build_bg(int lvl)
+{
+    if (!ts_bg_load_asset("jp_bg", lvl)) {
+        if (!s_warned) {
+            s_warned = true;
+            ESP_LOGW(TAG, "asset 'jp_bg' unavailable, using plain garden fallback");
+        }
+        int b256 = ts_lvl_to_b256(lvl);
+        for (int y = 0; y < TS_H; y++) {
+            float t = (float)y / (float)(TS_H - 1);
+            uint16_t c = ts_dim565(ts_rgb565i((int)(188 - 30 * t), (int)(196 - 22 * t), (int)(170 - 40 * t)), b256);
+            for (int x = 0; x < TS_W; x++) {
+                ts_bg[(size_t)y * TS_W + x] = c;
+            }
+        }
+        return;
+    }
+    /* 夜晚石灯笼暖光（含地面淡反光） */
+    int b256 = ts_lvl_to_b256(lvl);
+    if (b256 < 200) {
+        float k = (float)(200 - b256) / 100.0f;
+        if (k > 1.0f) {
+            k = 1.0f;
+        }
+        ts_bg_add_glow(JP_LANTERN_X, JP_LANTERN_Y, 32, k * 0.95f, 15.0f, 10.0f, 2.5f);
+        ts_bg_add_glow(JP_LANTERN_X, JP_LANTERN_Y + 44, 18, k * 0.6f, 9.0f, 6.0f, 1.5f);
+    }
+}
+
+const theme_desc_t k_theme_japanese = {
+    .id = "japanese",
+    .name = "日式",
+    .bg_asset = "jp_bg",
+    .build_bg = japanese_build_bg,
+    .init = japanese_init,
+    .draw_plants = japanese_draw_plants,
+    .bubble_floor = japanese_bubble_floor,
+    .fish = k_japanese_fish,
+    .n_fish = (int)(sizeof(k_japanese_fish) / sizeof(k_japanese_fish[0])),
+    .n_bubbles = 4,
+    .n_plants = N_BAMBOO + N_PETALS,
+    /* 中央开阔区，避开左侧石组、右侧石灯笼与底部枯山水 */
+    .fish_xmin = 102.0f,
+    .fish_xmax = 258.0f,
+    .fish_ymin = 150.0f,
+    .fish_ymax = 282.0f,
+};

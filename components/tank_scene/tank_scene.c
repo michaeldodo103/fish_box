@@ -1,0 +1,1031 @@
+#include "tank_scene.h"
+
+#include <math.h>
+#include <string.h>
+
+#include "bsp_lcd.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "fish.h"
+#include "nvs.h"
+#include "nvs_flash.h"
+#include "tank_assets.h"
+#include "tank_render.h"
+#include "tank_scene_internal.h"
+#include "tank_theme.h"
+
+static const char *TAG = "tank_scene";
+
+#define MAX_RECTS 64
+#define MAX_FOOD  12
+#define DEFAULT_ROTATE_SEC 600.0f
+#define DEFAULT_TOD       0.42f
+#define DEFAULT_DAY_SEC   600.0f
+#define FOOD_LIFE_SEC     30.0f /* 未被吃掉的食物约 30 s 后消失 */
+#define SCARE_SEC         2.4f
+#define CFG_NS            "fishbox"
+
+/* ---------- 引擎共享状态（内部头文件导出给主题/鱼形文件） ---------- */
+uint16_t *ts_fb; /* = tr_framebuffer() */
+uint16_t *ts_bg; /* 静态层：当前主题背景（PSRAM，360x360 RGB565） */
+float ts_t;      /* 模拟时间（秒） */
+uint32_t ts_rng = 0x9E3779B9u;
+float ts_fish_xmin = 46.0f, ts_fish_xmax = 314.0f, ts_fish_ymin = 44.0f, ts_fish_ymax = 268.0f;
+
+typedef struct {
+    int16_t x, y, w, h;
+} rect_t;
+
+static bool s_ready;
+
+static float s_tod = 0.42f; /* 0=午夜 0.5=正午 */
+static float s_day_sec = 600.0f;
+static int s_blevel = -1;   /* 当前亮度档，-1 表示需重建静态层 */
+static bool s_full = true;  /* 下一帧全屏重建 + 全推 */
+static bool s_overflow;     /* 本帧动态矩形溢出 → 下帧全重建 */
+
+static rect_t s_cur[MAX_RECTS];
+static rect_t s_prev[MAX_RECTS];
+static int s_ncur, s_nprev;
+
+static uint32_t s_frames;
+static int64_t s_fps_t0;
+static float s_fps;
+static float s_step_ms; /* ts_step 平均耗时（ms，EMA） */
+
+/* 分阶段耗时（按 1 秒统计窗口平均，ms/帧） */
+#define PH_RESTORE 0
+#define PH_WEEDS   1
+#define PH_BUBBLES 2
+#define PH_FISH    3
+#define PH_BG      4
+#define PH_N       5
+static int64_t s_acc_t[PH_N];
+static float s_phase_ms[PH_N];
+static int s_bg_builds;
+
+/* ---------- 主题/轮换 ---------- */
+static const theme_desc_t *const k_themes[] = {
+    &k_theme_tropical, &k_theme_chinese, &k_theme_caribbean, &k_theme_japanese, &k_theme_arctic};
+#define N_THEMES ((int)(sizeof(k_themes) / sizeof(k_themes[0])))
+
+static const theme_desc_t *s_theme;
+static int s_theme_idx;
+static volatile int s_theme_pending = -1;
+static volatile bool s_rot_en = true;
+static volatile float s_rot_sec = DEFAULT_ROTATE_SEC;
+static volatile int64_t s_rot_t0;
+
+/* ---------- M3：食物 / 惊鱼 / 暂停 / NVS ---------- */
+typedef struct {
+    float x, y, bx, vy, phase, age;
+    bool alive;
+} food_t;
+
+static food_t s_food[MAX_FOOD];
+static int s_food_eaten;
+static float s_scare_x = 180.0f, s_scare_y = 180.0f, s_scare_t;
+static bool s_paused;
+static bool s_cfg_ready; /* ts_init 完成前不写 NVS */
+
+static void cfg_save(void);
+
+/* ---------- 小工具 ---------- */
+int ts_imin(int a, int b)
+{
+    return a < b ? a : b;
+}
+
+int ts_imax(int a, int b)
+{
+    return a > b ? a : b;
+}
+
+uint32_t ts_rnd32(void)
+{
+    uint32_t x = ts_rng;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    ts_rng = x;
+    return x;
+}
+
+float ts_frand(void)
+{
+    return (float)(ts_rnd32() & 0xFFFFu) / 65535.0f;
+}
+
+int ts_irand(int n)
+{
+    return (int)(ts_rnd32() % (uint32_t)n);
+}
+
+uint16_t ts_rgb565i(int r, int g, int b)
+{
+    if (r < 0) {
+        r = 0;
+    } else if (r > 255) {
+        r = 255;
+    }
+    if (g < 0) {
+        g = 0;
+    } else if (g > 255) {
+        g = 255;
+    }
+    if (b < 0) {
+        b = 0;
+    } else if (b > 255) {
+        b = 255;
+    }
+    return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+}
+
+uint16_t ts_dim565(uint16_t c, int b256)
+{
+    if (b256 >= 256) {
+        return c;
+    }
+    if (b256 < 8) {
+        b256 = 8;
+    }
+    uint32_t r = (uint32_t)((c >> 11) & 0x1F) * (uint32_t)b256 >> 8;
+    uint32_t g = (uint32_t)((c >> 5) & 0x3F) * (uint32_t)b256 >> 8;
+    uint32_t bl = (uint32_t)(c & 0x1F) * (uint32_t)b256 >> 8;
+    return (uint16_t)((r << 11) | (g << 5) | bl);
+}
+
+uint32_t ts_hash2(int x, int y)
+{
+    uint32_t h = (uint32_t)x * 73856093u ^ (uint32_t)y * 19349663u;
+    h ^= h >> 13;
+    h *= 1274126177u;
+    h ^= h >> 16;
+    return h;
+}
+
+float ts_wsinf(float a)
+{
+    a -= 6.28318530718f * floorf(a * 0.159154943092f);
+    return sinf(a);
+}
+
+/* ---------- 主题共用工具 ---------- */
+int ts_lvl_to_b256(int lvl)
+{
+    int v = (int)((0.32f + 0.68f * (float)lvl / 31.0f) * 256.0f + 0.5f);
+    return v > 256 ? 256 : v;
+}
+
+bool ts_bg_load_asset(const char *asset, int lvl)
+{
+    int w = 0, h = 0;
+    const uint16_t *img = asset ? ta_map(asset, &w, &h) : NULL;
+    if (!img || w != TS_W || h != TS_H) {
+        return false;
+    }
+    int b256 = ts_lvl_to_b256(lvl);
+    if (b256 >= 256) {
+        memcpy(ts_bg, img, (size_t)TS_W * TS_H * 2);
+    } else {
+        for (size_t i = 0; i < (size_t)TS_W * TS_H; i++) {
+            ts_bg[i] = ts_dim565(img[i], b256);
+        }
+    }
+    return true;
+}
+
+void ts_bg_add_glow(int cx, int cy, int r, float k, float dr, float dg, float db)
+{
+    if (r <= 0 || k <= 0.0f) {
+        return;
+    }
+    int y0 = ts_imax(cy - r, 0);
+    int y1 = ts_imin(cy + r, TS_H - 1);
+    int x0 = ts_imax(cx - r, 0);
+    int x1 = ts_imin(cx + r, TS_W - 1);
+    float rf = (float)r;
+    for (int y = y0; y <= y1; y++) {
+        for (int x = x0; x <= x1; x++) {
+            float dx = (float)(x - cx);
+            float dy = (float)(y - cy);
+            float d2 = dx * dx + dy * dy;
+            if (d2 >= rf * rf) {
+                continue;
+            }
+            float f = 1.0f - sqrtf(d2) / rf;
+            float kk = f * f * k;
+            uint16_t c = ts_bg[(size_t)y * TS_W + x];
+            int r0 = (c >> 11) & 0x1F;
+            int g0 = (c >> 5) & 0x3F;
+            int b0 = c & 0x1F;
+            int nr = r0 + (int)(dr * kk);
+            int ng = g0 + (int)(dg * kk);
+            int nb = b0 + (int)(db * kk);
+            if (nr > 31) {
+                nr = 31;
+            }
+            if (ng > 63) {
+                ng = 63;
+            }
+            if (nb > 31) {
+                nb = 31;
+            }
+            ts_bg[(size_t)y * TS_W + x] = (uint16_t)((nr << 11) | (ng << 5) | nb);
+        }
+    }
+}
+
+void ts_put_px(int x, int y, uint16_t c)
+{
+    if ((unsigned)x < (unsigned)TS_W && (unsigned)y < (unsigned)TS_H) {
+        ts_fb[(size_t)y * TS_W + x] = c;
+    }
+}
+
+/* ---------- 昼夜 ---------- */
+/* 昼夜亮度 0.32(深夜) .. 1.0(正午) */
+static float b_of_tod(float tod)
+{
+    float c = cosf(2.0f * TS_PI * (tod - 0.5f));
+    return 0.32f + 0.68f * (0.5f + 0.5f * c);
+}
+
+static int dim256(void)
+{
+    int v = (int)(b_of_tod(s_tod) * 256.0f + 0.5f);
+    if (v > 256) {
+        v = 256;
+    }
+    return v;
+}
+
+/* ---------- 脏区 ---------- */
+void ts_add_rect(int x, int y, int w, int h)
+{
+    if (w <= 0 || h <= 0) {
+        return;
+    }
+    tr_mark_dirty(x, y, w, h);
+    if (s_ncur < MAX_RECTS) {
+        s_cur[s_ncur].x = (int16_t)x;
+        s_cur[s_ncur].y = (int16_t)y;
+        s_cur[s_ncur].w = (int16_t)w;
+        s_cur[s_ncur].h = (int16_t)h;
+        s_ncur++;
+    } else {
+        s_overflow = true;
+    }
+}
+
+static void restore_rect(const rect_t *r)
+{
+    int xa = ts_imax((int)r->x, 0);
+    int xb = ts_imin((int)r->x + (int)r->w - 1, TS_W - 1);
+    int ya = ts_imax((int)r->y, 0);
+    int yb = ts_imin((int)r->y + (int)r->h - 1, TS_H - 1);
+    if (xa > xb || ya > yb) {
+        return;
+    }
+    size_t bytes = (size_t)(xb - xa + 1) * 2;
+    for (int y = ya; y <= yb; y++) {
+        memcpy(&ts_fb[(size_t)y * TS_W + xa], &ts_bg[(size_t)y * TS_W + xa], bytes);
+    }
+    /* 擦除区域本身也是改动，必须标脏（否则旧位置残留像素） */
+    tr_mark_dirty(xa, ya, xb - xa + 1, yb - ya + 1);
+}
+
+/* ---------- 气泡（通用，数量由主题给） ---------- */
+typedef struct {
+    float x, y, bx, vy, phase;
+    int r;
+} bubble_t;
+
+static bubble_t s_bub[THEME_MAX_BUB];
+static int s_nbub;
+
+static void bubble_reset(bubble_t *b, bool anywhere)
+{
+    b->bx = 58.0f + ts_frand() * 244.0f;
+    b->x = b->bx;
+    if (anywhere) {
+        b->y = 40.0f + ts_frand() * 250.0f;
+    } else {
+        float floor = (s_theme && s_theme->bubble_floor) ? s_theme->bubble_floor(b->bx) : 294.0f;
+        b->y = floor - ts_frand() * 8.0f;
+    }
+    b->vy = 18.0f + ts_frand() * 26.0f;
+    b->phase = ts_frand() * 2.0f * TS_PI;
+    b->r = 1 + ts_irand(3); /* 1..3 */
+}
+
+static void draw_bubbles(float dt, int b256)
+{
+    uint16_t c_rim = ts_dim565(ts_rgb565i(186, 230, 252), 200 + b256 * 56 / 256);
+    uint16_t c_hi = ts_dim565(ts_rgb565i(255, 255, 255), 210 + b256 * 46 / 256);
+
+    for (int i = 0; i < s_nbub; i++) {
+        bubble_t *b = &s_bub[i];
+        b->y -= b->vy * dt;
+        b->x = b->bx + 5.0f * ts_wsinf(ts_t * 1.9f + b->phase);
+        float dx = b->x - 180.0f;
+        float dy = b->y - 180.0f;
+        if (b->y < 26.0f || dx * dx + dy * dy > 168.0f * 168.0f) {
+            bubble_reset(b, false);
+        }
+        int cx = (int)lroundf(b->x);
+        int cy = (int)lroundf(b->y);
+        int r = b->r;
+        if (r <= 1) {
+            ts_put_px(cx, cy, c_hi);
+            ts_put_px(cx + 1, cy, c_rim);
+            ts_put_px(cx, cy + 1, c_rim);
+        } else if (r == 2) {
+            ts_put_px(cx - 1, cy - 1, c_hi);
+            ts_put_px(cx + 1, cy - 1, c_rim);
+            ts_put_px(cx - 1, cy + 1, c_rim);
+            ts_put_px(cx + 1, cy + 1, c_rim);
+            ts_put_px(cx, cy - 2, c_rim);
+            ts_put_px(cx, cy + 2, c_rim);
+            ts_put_px(cx - 2, cy, c_rim);
+            ts_put_px(cx + 2, cy, c_rim);
+        } else {
+            /* 半径 3 空心圆环 + 左上高光点 */
+            static const int8_t ring[16][2] = {
+                {-3, -1}, {-3, 0}, {-3, 1}, {-2, -2}, {-2, 2}, {-1, -3}, {-1, 3},
+                {0, -3}, {0, 3}, {1, -3}, {1, 3}, {2, -2}, {2, 2}, {3, -1}, {3, 0}, {3, 1}};
+            for (int k = 0; k < 16; k++) {
+                ts_put_px(cx + ring[k][0], cy + ring[k][1], c_rim);
+            }
+            ts_put_px(cx - 1, cy - 1, c_hi);
+            ts_put_px(cx - 2, cy - 2, c_hi);
+        }
+        ts_add_rect(cx - 4, cy - 4, 9, 9);
+    }
+}
+
+/* ---------- M3：NVS 设置持久化 ---------- */
+static void cfg_save(void)
+{
+    if (!s_cfg_ready) {
+        return;
+    }
+    nvs_handle_t h;
+    if (nvs_open(CFG_NS, NVS_READWRITE, &h) != ESP_OK) {
+        ESP_LOGW(TAG, "nvs open rw failed (settings not saved)");
+        return;
+    }
+    nvs_set_i32(h, "theme", s_theme_idx);
+    nvs_set_i32(h, "tod", (int32_t)lroundf(s_tod * 100000.0f));
+    nvs_set_i32(h, "day", (int32_t)lroundf(s_day_sec));
+    nvs_set_i32(h, "rot", (int32_t)lroundf(s_rot_sec));
+    nvs_set_u8(h, "rot_en", s_rot_en ? 1 : 0);
+    esp_err_t e = nvs_commit(h);
+    nvs_close(h);
+    if (e != ESP_OK) {
+        ESP_LOGW(TAG, "nvs commit failed: %s", esp_err_to_name(e));
+    }
+}
+
+/* 开机读取 NVS；缺省/非法字段保持默认值，返回命中键数 */
+static int cfg_load(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(CFG_NS, NVS_READONLY, &h) != ESP_OK) {
+        ESP_LOGI(TAG, "nvs cfg: none (defaults)");
+        return 0;
+    }
+    int found = 0;
+    int32_t v = 0;
+    uint8_t u8 = 0;
+    if (nvs_get_i32(h, "theme", &v) == ESP_OK && v >= 0 && v < N_THEMES) {
+        s_theme_idx = (int)v;
+        found++;
+    }
+    if (nvs_get_i32(h, "tod", &v) == ESP_OK && v >= 0 && v < 100000) {
+        s_tod = (float)v / 100000.0f;
+        found++;
+    }
+    if (nvs_get_i32(h, "day", &v) == ESP_OK && v >= 10 && v <= 86400) {
+        s_day_sec = (float)v;
+        found++;
+    }
+    if (nvs_get_i32(h, "rot", &v) == ESP_OK && v >= 5 && v <= 86400) {
+        s_rot_sec = (float)v;
+        found++;
+    }
+    if (nvs_get_u8(h, "rot_en", &u8) == ESP_OK) {
+        s_rot_en = (u8 != 0);
+        found++;
+    }
+    nvs_close(h);
+    ESP_LOGI(TAG, "nvs cfg: %d key(s) loaded (theme=%d tod=%.3f day=%.0fs rotate=%.0fs/%s)", found,
+             s_theme_idx, s_tod, s_day_sec, s_rot_sec, s_rot_en ? "on" : "off");
+    return found;
+}
+
+esp_err_t ts_cfg_reset(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(CFG_NS, NVS_READWRITE, &h) == ESP_OK) {
+        nvs_erase_all(h);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+    s_tod = DEFAULT_TOD;
+    s_day_sec = DEFAULT_DAY_SEC;
+    s_rot_sec = DEFAULT_ROTATE_SEC;
+    s_rot_en = true;
+    s_paused = false;
+    s_rot_t0 = esp_timer_get_time();
+    s_theme_pending = 0;
+    ESP_LOGI(TAG, "cfg reset to defaults: theme=0 tod=%.2f day=%.0fs rotate=%.0fs/on", s_tod,
+             s_day_sec, s_rot_sec);
+    return ESP_OK;
+}
+
+/* ---------- M3：食物 / 惊鱼 / 暂停 ---------- */
+static float food_floor(float x)
+{
+    float f = (s_theme && s_theme->bubble_floor) ? s_theme->bubble_floor(x) : 294.0f;
+    if (f > ts_fish_ymax) {
+        f = ts_fish_ymax; /* 落点留在鱼可达范围内 */
+    }
+    return f;
+}
+
+int ts_feed(float x, float y, int n)
+{
+    if (!s_ready) {
+        return 0;
+    }
+    if (n <= 0) {
+        n = 4;
+    }
+    if (n > MAX_FOOD) {
+        n = MAX_FOOD;
+    }
+    if (x < ts_fish_xmin + 6.0f) {
+        x = ts_fish_xmin + 6.0f;
+    }
+    if (x > ts_fish_xmax - 6.0f) {
+        x = ts_fish_xmax - 6.0f;
+    }
+    if (y < ts_fish_ymin + 6.0f) {
+        y = ts_fish_ymin + 6.0f;
+    }
+    if (y > ts_fish_ymax - 6.0f) {
+        y = ts_fish_ymax - 6.0f;
+    }
+    int made = 0;
+    for (int k = 0; k < n; k++) {
+        int slot = -1;
+        for (int i = 0; i < MAX_FOOD; i++) {
+            if (!s_food[i].alive) {
+                slot = i;
+                break;
+            }
+        }
+        if (slot < 0) {
+            break;
+        }
+        food_t *f = &s_food[slot];
+        float px = x + (ts_frand() * 2.0f - 1.0f) * 15.0f;
+        float py = y + (ts_frand() * 2.0f - 1.0f) * 11.0f;
+        if (px < ts_fish_xmin + 4.0f) {
+            px = ts_fish_xmin + 4.0f;
+        }
+        if (px > ts_fish_xmax - 4.0f) {
+            px = ts_fish_xmax - 4.0f;
+        }
+        if (py < ts_fish_ymin + 4.0f) {
+            py = ts_fish_ymin + 4.0f;
+        }
+        if (py > ts_fish_ymax - 4.0f) {
+            py = ts_fish_ymax - 4.0f;
+        }
+        f->alive = true;
+        f->bx = px;
+        f->x = px;
+        f->y = py;
+        f->vy = 11.0f + ts_frand() * 9.0f;
+        f->phase = ts_frand() * 2.0f * TS_PI;
+        f->age = 0.0f;
+        made++;
+    }
+    return made;
+}
+
+int ts_feed_auto(int n)
+{
+    float cx = (ts_fish_xmin + ts_fish_xmax) * 0.5f;
+    float cy = ts_fish_ymin + (ts_fish_ymax - ts_fish_ymin) * 0.28f;
+    cx += (ts_frand() - 0.5f) * 60.0f;
+    cy += (ts_frand() - 0.5f) * 20.0f;
+    return ts_feed(cx, cy, n);
+}
+
+void ts_scare(float x, float y)
+{
+    if (!s_ready) {
+        return;
+    }
+    if (x <= 2.0f) {
+        x = 180.0f; /* 触摸 X 轴卡 1 时兜底 */
+    }
+    s_scare_x = x;
+    s_scare_y = y;
+    s_scare_t = SCARE_SEC;
+}
+
+void ts_set_paused(bool paused)
+{
+    s_paused = paused;
+}
+
+bool ts_is_paused(void)
+{
+    return s_paused;
+}
+
+bool ts_food_seek(float fx, float fy, float *ox, float *oy)
+{
+    int bi = -1;
+    float best = 240.0f * 240.0f;
+    for (int i = 0; i < MAX_FOOD; i++) {
+        const food_t *f = &s_food[i];
+        if (!f->alive) {
+            continue;
+        }
+        float dx = f->x - fx;
+        float dy = f->y - fy;
+        float d2 = dx * dx + dy * dy;
+        if (d2 < best) {
+            best = d2;
+            bi = i;
+        }
+    }
+    if (bi < 0) {
+        return false;
+    }
+    if (ox) {
+        *ox = s_food[bi].x;
+    }
+    if (oy) {
+        *oy = s_food[bi].y;
+    }
+    return true;
+}
+
+bool ts_food_eat(float fx, float fy, float r)
+{
+    int bi = -1;
+    float best = r * r;
+    for (int i = 0; i < MAX_FOOD; i++) {
+        const food_t *f = &s_food[i];
+        if (!f->alive || f->age < 0.45f) {
+            continue; /* 刚落下的颗粒先下沉一会儿再被吃 */
+        }
+        float dx = f->x - fx;
+        float dy = f->y - fy;
+        float d2 = dx * dx + dy * dy;
+        if (d2 <= best) {
+            best = d2;
+            bi = i;
+        }
+    }
+    if (bi < 0) {
+        return false;
+    }
+    s_food[bi].alive = false;
+    s_food_eaten++;
+    return true;
+}
+
+bool ts_scare_get(float *sx, float *sy)
+{
+    if (s_scare_t <= 0.0f) {
+        return false;
+    }
+    if (sx) {
+        *sx = s_scare_x;
+    }
+    if (sy) {
+        *sy = s_scare_y;
+    }
+    return true;
+}
+
+static void food_step(float dt)
+{
+    for (int i = 0; i < MAX_FOOD; i++) {
+        food_t *f = &s_food[i];
+        if (!f->alive) {
+            continue;
+        }
+        f->age += dt;
+        if (f->age >= FOOD_LIFE_SEC) {
+            f->alive = false;
+            continue;
+        }
+        f->x = f->bx + 2.5f * ts_wsinf(ts_t * 2.3f + f->phase);
+        if (f->vy > 0.0f) {
+            f->y += f->vy * dt;
+            float rest = food_floor(f->x) - 1.0f;
+            if (f->y >= rest) {
+                f->y = rest;
+                f->vy = 0.0f;
+            }
+        }
+    }
+}
+
+static void draw_food(int b256)
+{
+    uint16_t c_core = ts_dim565(TS_RGB(236, 142, 52), b256);
+    uint16_t c_hi = ts_dim565(TS_RGB(255, 224, 156), b256);
+    uint16_t c_dark = ts_dim565(TS_RGB(132, 78, 30), b256);
+    for (int i = 0; i < MAX_FOOD; i++) {
+        const food_t *f = &s_food[i];
+        if (!f->alive) {
+            continue;
+        }
+        int cx = (int)lroundf(f->x);
+        int cy = (int)lroundf(f->y);
+        /* 3x3 颗粒：上排高光、下排暗边 */
+        ts_put_px(cx - 1, cy - 1, c_core);
+        ts_put_px(cx, cy - 1, c_hi);
+        ts_put_px(cx + 1, cy - 1, c_core);
+        ts_put_px(cx - 1, cy, c_core);
+        ts_put_px(cx, cy, c_hi);
+        ts_put_px(cx + 1, cy, c_core);
+        ts_put_px(cx - 1, cy + 1, c_dark);
+        ts_put_px(cx, cy + 1, c_dark);
+        ts_put_px(cx + 1, cy + 1, c_dark);
+        ts_add_rect(cx - 2, cy - 2, 5, 5);
+    }
+}
+
+/* ---------- 鱼（通用，数量和种类由主题给） ---------- */
+static fish_t s_fish[THEME_MAX_FISH];
+static int s_nfish;
+
+/* ---------- 主题切换 ---------- */
+static void apply_theme(int idx)
+{
+    for (int i = 0; i < s_nfish; i++) {
+        fish_free(&s_fish[i]);
+    }
+    s_nfish = 0;
+    s_theme_idx = idx;
+    s_theme = k_themes[idx];
+    if (s_theme->init) {
+        s_theme->init();
+    }
+    if (s_theme->fish_xmax > s_theme->fish_xmin && s_theme->fish_ymax > s_theme->fish_ymin) {
+        ts_fish_xmin = s_theme->fish_xmin;
+        ts_fish_xmax = s_theme->fish_xmax;
+        ts_fish_ymin = s_theme->fish_ymin;
+        ts_fish_ymax = s_theme->fish_ymax;
+    } else {
+        ts_fish_xmin = 46.0f;
+        ts_fish_xmax = 314.0f;
+        ts_fish_ymin = 44.0f;
+        ts_fish_ymax = 268.0f;
+    }
+    int nf = s_theme->n_fish;
+    if (nf > THEME_MAX_FISH) {
+        nf = THEME_MAX_FISH;
+    }
+    for (int i = 0; i < nf; i++) {
+        fish_init(&s_fish[i], &s_theme->fish[i], i);
+    }
+    s_nfish = nf;
+    int nb = s_theme->n_bubbles;
+    if (nb < 0) {
+        nb = 0;
+    }
+    if (nb > THEME_MAX_BUB) {
+        nb = THEME_MAX_BUB;
+    }
+    s_nbub = nb;
+    for (int i = 0; i < s_nbub; i++) {
+        bubble_reset(&s_bub[i], true);
+    }
+    s_blevel = -1; /* 强制重建静态层 */
+    s_full = true;
+    s_nprev = 0;
+    s_ncur = 0;
+    s_rot_t0 = esp_timer_get_time();
+    /* 切主题清掉残留食物与惊鱼状态（暂停保持） */
+    for (int i = 0; i < MAX_FOOD; i++) {
+        s_food[i].alive = false;
+    }
+    s_scare_t = 0.0f;
+    cfg_save();
+    ESP_LOGI(TAG, "theme [%d] %s (%s): %d fish, %d bubbles, %d plants, bg=%s", idx,
+             s_theme->id, s_theme->name, s_nfish, s_nbub, s_theme->n_plants,
+             s_theme->bg_asset ? s_theme->bg_asset : "procedural");
+}
+
+/* ---------- 初始化 / 公开 API ---------- */
+esp_err_t ts_init(void)
+{
+    if (s_ready) {
+        return ESP_OK;
+    }
+    ts_fb = tr_framebuffer();
+    if (!ts_fb) {
+        ESP_LOGE(TAG, "framebuffer not ready");
+        return ESP_ERR_INVALID_STATE;
+    }
+    ts_bg = (uint16_t *)heap_caps_malloc((size_t)TS_W * TS_H * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!ts_bg) {
+        ESP_LOGE(TAG, "alloc static layer failed");
+        return ESP_ERR_NO_MEM;
+    }
+    memset(ts_bg, 0, (size_t)TS_W * TS_H * 2);
+    ts_rng = (uint32_t)esp_timer_get_time() ^ 0x9E3779B9u;
+    if (ts_rng == 0) {
+        ts_rng = 0x1234567u;
+    }
+    ts_t = 0.0f;
+    memset(s_food, 0, sizeof(s_food));
+    s_food_eaten = 0;
+    s_scare_t = 0.0f;
+    s_paused = false;
+    cfg_load(); /* 读取上次主题/昼夜/日长/轮换（无则默认） */
+    s_ready = true;
+    apply_theme(s_theme_idx);
+    s_cfg_ready = true;
+    ESP_LOGI(TAG, "scene ready: theme=%s (%s), day=%.0fs tod=%.2f, rotate=%.0fs/%s",
+             s_theme->id, s_theme->name, s_day_sec, s_tod, s_rot_sec, s_rot_en ? "on" : "off");
+    return ESP_OK;
+}
+
+bool ts_is_ready(void)
+{
+    return s_ready;
+}
+
+void ts_request_full_redraw(void)
+{
+    s_full = true;
+    s_nprev = 0;
+}
+
+void ts_set_tod(float tod)
+{
+    while (tod < 0.0f) {
+        tod += 1.0f;
+    }
+    while (tod >= 1.0f) {
+        tod -= 1.0f;
+    }
+    s_tod = tod;
+    cfg_save();
+}
+
+void ts_set_day_seconds(float sec)
+{
+    if (sec < 10.0f) {
+        sec = 10.0f;
+    }
+    if (sec > 86400.0f) {
+        sec = 86400.0f;
+    }
+    s_day_sec = sec;
+    cfg_save();
+}
+
+/* ---------- 主题公开接口 ---------- */
+int ts_theme_count(void)
+{
+    return N_THEMES;
+}
+
+const char *ts_theme_id(int idx)
+{
+    return (idx >= 0 && idx < N_THEMES) ? k_themes[idx]->id : "?";
+}
+
+const char *ts_theme_name(int idx)
+{
+    return (idx >= 0 && idx < N_THEMES) ? k_themes[idx]->name : "?";
+}
+
+const char *ts_theme_bg(int idx)
+{
+    if (idx < 0 || idx >= N_THEMES) {
+        return "?";
+    }
+    return k_themes[idx]->bg_asset ? k_themes[idx]->bg_asset : "procedural";
+}
+
+int ts_theme_find(const char *id)
+{
+    if (!id) {
+        return -1;
+    }
+    for (int i = 0; i < N_THEMES; i++) {
+        if (strcmp(k_themes[i]->id, id) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+esp_err_t ts_set_theme(int idx)
+{
+    if (idx < 0 || idx >= N_THEMES) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    s_theme_pending = idx;
+    return ESP_OK;
+}
+
+esp_err_t ts_set_theme_by_id(const char *id)
+{
+    int idx = ts_theme_find(id);
+    if (idx < 0) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    return ts_set_theme(idx);
+}
+
+void ts_theme_next(void)
+{
+    s_theme_pending = (s_theme_idx + 1) % N_THEMES;
+}
+
+void ts_set_rotation(float sec, bool enable)
+{
+    if (sec > 0.0f) {
+        if (sec < 5.0f) {
+            sec = 5.0f;
+        }
+        if (sec > 86400.0f) {
+            sec = 86400.0f;
+        }
+        s_rot_sec = sec;
+    }
+    s_rot_en = enable;
+    s_rot_t0 = esp_timer_get_time();
+    cfg_save();
+}
+
+void ts_get_stats(ts_stats_t *out)
+{
+    if (!out) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    out->fps = s_fps;
+    out->tod = s_tod;
+    out->day_sec = s_day_sec;
+    out->level = (s_blevel < 0) ? 0 : s_blevel;
+    out->fish = s_nfish;
+    out->bubbles = s_nbub;
+    out->weeds = s_theme ? s_theme->n_plants : 0;
+    out->step_ms = s_step_ms;
+    out->p_restore = s_phase_ms[PH_RESTORE];
+    out->p_weeds = s_phase_ms[PH_WEEDS];
+    out->p_bubbles = s_phase_ms[PH_BUBBLES];
+    out->p_fish = s_phase_ms[PH_FISH];
+    out->p_bg = s_phase_ms[PH_BG];
+    out->bg_builds = s_bg_builds;
+    out->theme_idx = s_theme_idx;
+    strncpy(out->theme, s_theme ? s_theme->id : "?", sizeof(out->theme) - 1);
+    out->rotate_sec = s_rot_sec;
+    out->rotate_enabled = s_rot_en ? 1 : 0;
+    int nf = 0;
+    for (int i = 0; i < MAX_FOOD; i++) {
+        if (s_food[i].alive) {
+            nf++;
+        }
+    }
+    out->food = nf;
+    out->eaten = s_food_eaten;
+    out->paused = s_paused ? 1 : 0;
+}
+
+void ts_step(float dt)
+{
+    if (!s_ready) {
+        return;
+    }
+    if (dt < 0.0f) {
+        dt = 0.0f;
+    }
+    if (dt > 0.1f) {
+        dt = 0.1f;
+    }
+    int64_t step_t0 = esp_timer_get_time();
+
+    /* 主题切换（控制台/轮询请求） */
+    int pend = s_theme_pending;
+    if (pend >= 0) {
+        s_theme_pending = -1;
+        if (pend != s_theme_idx) {
+            apply_theme(pend);
+        } else {
+            s_rot_t0 = esp_timer_get_time();
+            cfg_save(); /* ts_cfg_reset 等把主题指回当前主题时也要落盘 */
+        }
+    }
+    /* 定时轮换（现实时间，暂停不影响切换） */
+    if (s_rot_en && s_rot_sec > 0.0f) {
+        int64_t now_us = esp_timer_get_time();
+        if ((float)(now_us - s_rot_t0) >= s_rot_sec * 1000000.0f) {
+            apply_theme((s_theme_idx + 1) % N_THEMES);
+        }
+    }
+
+    float sim_dt = s_paused ? 0.0f : dt;
+    ts_t += sim_dt;
+    s_tod += sim_dt / s_day_sec;
+    if (s_tod >= 1.0f) {
+        s_tod -= floorf(s_tod);
+    }
+    if (s_scare_t > 0.0f && sim_dt > 0.0f) {
+        s_scare_t -= sim_dt;
+        if (s_scare_t < 0.0f) {
+            s_scare_t = 0.0f;
+        }
+    }
+
+    /* 昼夜亮度量化到 32 档：档位变了才重建静态层（偶发全屏刷新） */
+    int lvl = (int)(b_of_tod(s_tod) * 31.0f + 0.5f);
+    int64_t t_bg0 = esp_timer_get_time();
+    if (lvl != s_blevel) {
+        s_blevel = lvl;
+        s_theme->build_bg(lvl);
+        s_bg_builds++;
+        s_full = true;
+    }
+    int64_t t_bg1 = esp_timer_get_time();
+    s_acc_t[PH_BG] += t_bg1 - t_bg0;
+
+    if (s_full) {
+        memcpy(ts_fb, ts_bg, (size_t)TS_W * TS_H * 2);
+        tr_invalidate();
+        s_full = false;
+        s_nprev = 0;
+    } else {
+        for (int i = 0; i < s_nprev; i++) {
+            restore_rect(&s_prev[i]);
+        }
+    }
+    s_ncur = 0;
+    s_overflow = false;
+    int64_t t_rs1 = esp_timer_get_time();
+    s_acc_t[PH_RESTORE] += t_rs1 - t_bg1;
+
+    int b256 = dim256();
+    if (s_theme->draw_plants) {
+        s_theme->draw_plants(b256);
+    }
+    int64_t t_wd1 = esp_timer_get_time();
+    draw_bubbles(sim_dt, b256);
+    int64_t t_bb1 = esp_timer_get_time();
+    food_step(sim_dt);
+    draw_food(b256);
+    for (int i = 0; i < s_nfish; i++) {
+        fish_step_and_draw(&s_fish[i], sim_dt, b256);
+    }
+    int64_t t_fs1 = esp_timer_get_time();
+    s_acc_t[PH_WEEDS] += t_wd1 - t_rs1;
+    s_acc_t[PH_BUBBLES] += t_bb1 - t_wd1;
+    s_acc_t[PH_FISH] += t_fs1 - t_bb1;
+
+    if (s_overflow) {
+        s_full = true; /* 动态矩形过多：下帧整屏重建，保证正确 */
+    }
+
+    int n = s_ncur;
+    memcpy(s_prev, s_cur, (size_t)n * sizeof(rect_t));
+    s_nprev = n;
+    s_ncur = 0;
+
+    /* 帧率统计（1 秒窗口） */
+    float step_ms = (float)(esp_timer_get_time() - step_t0) / 1000.0f;
+    s_step_ms += (step_ms - s_step_ms) * 0.05f;
+
+    int64_t now = esp_timer_get_time();
+    if (s_fps_t0 == 0) {
+        s_fps_t0 = now;
+    }
+    s_frames++;
+    int64_t el = now - s_fps_t0;
+    if (el >= 1000000) {
+        s_fps = (float)s_frames * 1000000.0f / (float)el;
+        for (int i = 0; i < PH_N; i++) {
+            s_phase_ms[i] = (s_frames > 0) ? (float)s_acc_t[i] / 1000.0f / (float)s_frames : 0.0f;
+            s_acc_t[i] = 0;
+        }
+        s_bg_builds = 0;
+        s_frames = 0;
+        s_fps_t0 = now;
+    }
+}

@@ -1,0 +1,414 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "app.h"
+#include "bsp_button.h"
+#include "bsp_lcd.h"
+#include "tank_render.h"
+#include "tank_scene.h"
+#include "bsp_touch.h"
+#include "esp_console.h"
+#include "esp_err.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+static const char *TAG = "console";
+
+static int cmd_id(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    app_print_info();
+    return 0;
+}
+
+static int cmd_selftest(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    app_request_selftest();
+    printf("selftest: scheduled (5 solids, gray, rgb ramp, bars, circle, radial)\n");
+    return 0;
+}
+
+static int cmd_scan(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    if (!bsp_touch_is_ready()) {
+        bsp_touch_init(); /* 确保总线已创建（未识别到触摸时也会建总线） */
+    }
+    uint8_t addrs[16];
+    int n = bsp_touch_scan(addrs, 16);
+    printf("i2c scan: %d device(s)\n", n);
+    for (int i = 0; i < n && i < 16; i++) {
+        printf("  0x%02X\n", addrs[i]);
+    }
+    return 0;
+}
+
+static int cmd_touch(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    if (!bsp_touch_is_ready()) {
+        esp_err_t err = bsp_touch_init();
+        if (err != ESP_OK) {
+            printf("touch not ready (%s), run 'scan'\n", esp_err_to_name(err));
+            return 1;
+        }
+    }
+    printf("waiting up to 3s for a touch...\n");
+    bsp_touch_point_t pt;
+    for (int i = 0; i < 150; i++) {
+        if (bsp_touch_read(&pt) == ESP_OK && pt.pressed) {
+            printf("touch x=%u y=%u gesture=0x%02X\n", pt.x, pt.y, pt.gesture);
+            return 0;
+        }
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    printf("no touch within 3s\n");
+    return 1;
+}
+
+static int cmd_traw(int argc, char **argv)
+{
+    int secs = 8;
+    if (argc > 1) {
+        secs = atoi(argv[1]);
+        if (secs < 1) {
+            secs = 8;
+        }
+        if (secs > 60) {
+            secs = 60;
+        }
+    }
+    if (!bsp_touch_is_ready()) {
+        esp_err_t err = bsp_touch_init();
+        if (err != ESP_OK) {
+            printf("touch not ready (%s), run 'scan'\n", esp_err_to_name(err));
+            return 1;
+        }
+    }
+    printf("dump regs 0x01..0x07 for %ds (touch now)...\n", secs);
+    int64_t t0 = esp_timer_get_time() / 1000;
+    int64_t last = 0;
+    uint8_t prev[6] = {0};
+    int sent = 0;
+    int rerr = 0;
+    while (esp_timer_get_time() / 1000 - t0 < secs) {
+        uint8_t b[6];
+        esp_err_t err = bsp_touch_read_reg(0x01, b, sizeof(b));
+        if (err == ESP_OK) {
+            int64_t now = esp_timer_get_time() / 1000;
+            if (memcmp(b, prev, 6) != 0 || (b[1] && now - last > 100)) {
+                /* 单字节逐个读 0x02..0x06，和批量读对照看是否错位 */
+                uint8_t sb[5] = {0};
+                for (int i = 0; i < 5; i++) {
+                    bsp_touch_read_reg((uint8_t)(0x02 + i), &sb[i], 1);
+                }
+                printf("traw t=%4lld burst=[%02X %02X %02X %02X %02X %02X] single=[%02X %02X %02X %02X %02X]\n",
+                       (long long)(now - t0), b[0], b[1], b[2], b[3], b[4], b[5],
+                       sb[0], sb[1], sb[2], sb[3], sb[4]);
+                memcpy(prev, b, 6);
+                last = now;
+                sent++;
+            }
+        } else {
+            rerr++;
+        }
+        vTaskDelay(pdMS_TO_TICKS(30));
+    }
+    printf("traw done (%d lines, %d err)\n", sent, rerr);
+    return 0;
+}
+
+static int cmd_fps(int argc, char **argv)
+{
+    int frames = 240;
+    if (argc > 1) {
+        frames = atoi(argv[1]);
+        if (frames < 10) {
+            frames = 240;
+        }
+        if (frames > 2000) {
+            frames = 2000;
+        }
+    }
+    app_request_fps(frames);
+    printf("fps: scheduled %d frames (8 moving sprites on gradient, dirty-band flush)\n", frames);
+    return 0;
+}
+
+static int cmd_demo(int argc, char **argv)
+{
+    int secs = 20;
+    if (argc > 1) {
+        secs = atoi(argv[1]);
+        if (secs < 3) {
+            secs = 20;
+        }
+        if (secs > 60) {
+            secs = 60;
+        }
+    }
+    app_request_fps(secs * 30);
+    printf("demo: scheduled ~%d s of 8 moving sprites (watch screen)\n", secs);
+    return 0;
+}
+
+static int cmd_tdump(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    app_touch_dump();
+    return 0;
+}
+
+static int cmd_tclear(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    app_touch_clear();
+    printf("touch records cleared\n");
+    return 0;
+}
+
+static int cmd_scene(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    ts_stats_t st;
+    ts_get_stats(&st);
+    tr_flush_stats_t fs;
+    tr_get_flush_stats(&fs);
+    printf("scene: fps=%.1f tod=%.3f (0=midnight 0.5=noon) level=%d/31 day=%.0fs fish=%d bubbles=%d weeds=%d theme=%d:%s rotate=%.0fs/%s food=%d eaten=%d paused=%d\n",
+           st.fps, st.tod, st.level, st.day_sec, st.fish, st.bubbles, st.weeds, st.theme_idx,
+           st.theme, st.rotate_sec, st.rotate_enabled ? "on" : "off", st.food, st.eaten, st.paused);
+    printf("perf : step=%.2fms flush=%.2fms calls=%d push=%u px (%.0f%% of 360x360)\n",
+           st.step_ms, fs.ms, fs.calls, (unsigned)fs.px,
+           (float)fs.px * 100.0f / (float)(LCD_H_RES * LCD_V_RES));
+    {
+        printf("phase: restore=%.2f weeds=%.2f bubbles=%.2f fish=%.2f bg=%.2f ms (bg_builds=%d)\n",
+               st.p_restore, st.p_weeds, st.p_bubbles, st.p_fish, st.p_bg, st.bg_builds);
+        printf("lcd  : last flush win=%.2f swap=%.2f tx=%.2f wait=%.2f (isr=%.2f wake=%.2f) ms\n",
+               fs.win_ms, fs.swap_ms, fs.tx_ms, fs.wait_ms, fs.isr_ms, fs.wake_ms);
+    }
+    return 0;
+}
+
+static int cmd_tod(int argc, char **argv)
+{
+    if (argc > 1) {
+        ts_set_tod((float)atof(argv[1]));
+    }
+    ts_stats_t st;
+    ts_get_stats(&st);
+    printf("tod=%.3f level=%d/31 (0=midnight 0.5=noon)\n", st.tod, st.level);
+    return 0;
+}
+
+static int cmd_day(int argc, char **argv)
+{
+    if (argc > 1) {
+        ts_set_day_seconds((float)atof(argv[1]));
+    }
+    ts_stats_t st;
+    ts_get_stats(&st);
+    printf("day=%.0fs (10..86400, one virtual day in real seconds)\n", st.day_sec);
+    return 0;
+}
+
+static int cmd_theme(int argc, char **argv)
+{
+    ts_stats_t st;
+    ts_get_stats(&st);
+    int n = ts_theme_count();
+    if (argc == 1) {
+        printf("themes: %d (active=[%d] %s, rotate=%.0fs/%s)\n", n, st.theme_idx, st.theme,
+               st.rotate_sec, st.rotate_enabled ? "on" : "off");
+        for (int i = 0; i < n; i++) {
+            printf("  [%d] %-9s %s  bg=%s%s\n", i, ts_theme_id(i), ts_theme_name(i),
+                   ts_theme_bg(i), (i == st.theme_idx) ? " *" : "");
+        }
+        return 0;
+    }
+    const char *a = argv[1];
+    if (strcmp(a, "next") == 0) {
+        ts_theme_next();
+        printf("theme: switching to next\n");
+        return 0;
+    }
+    int idx = -1;
+    char *end = NULL;
+    long v = strtol(a, &end, 10);
+    if (*a && end && *end == '\0') {
+        idx = (int)v;
+    } else {
+        idx = ts_theme_find(a);
+    }
+    if (idx < 0 || idx >= n) {
+        printf("theme: unknown '%s' (0..%d or 'theme' to list)\n", a, n - 1);
+        return 1;
+    }
+    esp_err_t err = ts_set_theme(idx);
+    if (err != ESP_OK) {
+        printf("theme: switch failed: %s\n", esp_err_to_name(err));
+        return 1;
+    }
+    printf("theme: switching to [%d] %s (%s)\n", idx, ts_theme_id(idx), ts_theme_name(idx));
+    return 0;
+}
+
+static int cmd_rotate(int argc, char **argv)
+{
+    ts_stats_t st;
+    ts_get_stats(&st);
+    if (argc > 1) {
+        const char *a = argv[1];
+        if (strcmp(a, "off") == 0 || strcmp(a, "0") == 0) {
+            ts_set_rotation(0.0f, false);
+        } else {
+            float sec = (float)atof(a);
+            if (sec <= 0.0f) {
+                printf("rotate: invalid interval '%s' (use seconds or 'off')\n", a);
+                return 1;
+            }
+            ts_set_rotation(sec, true);
+        }
+        ts_get_stats(&st);
+    }
+    printf("rotate: %s, interval=%.0fs (5..86400, 'rotate <sec>' / 'rotate off')\n",
+           st.rotate_enabled ? "on" : "off", st.rotate_sec);
+    return 0;
+}
+
+static int cmd_feed(int argc, char **argv)
+{
+    int made;
+    if (argc >= 3) {
+        float x = (float)atof(argv[1]);
+        float y = (float)atof(argv[2]);
+        int n = (argc > 3) ? atoi(argv[3]) : 4;
+        made = ts_feed(x, y, n);
+    } else {
+        int n = (argc > 1) ? atoi(argv[1]) : 4;
+        made = ts_feed_auto(n);
+    }
+    ts_stats_t st;
+    ts_get_stats(&st);
+    printf("feed: spawned %d, active=%d, eaten=%d\n", made, st.food, st.eaten);
+    return made > 0 ? 0 : 1;
+}
+
+static int cmd_scare(int argc, char **argv)
+{
+    float x = (argc >= 3) ? (float)atof(argv[1]) : 180.0f;
+    float y = (argc >= 3) ? (float)atof(argv[2]) : 170.0f;
+    ts_scare(x, y);
+    printf("scare: fish scatter from %.0f,%.0f for ~2.4s\n", x, y);
+    return 0;
+}
+
+static int cmd_pause(int argc, char **argv)
+{
+    if (argc > 1) {
+        const char *a = argv[1];
+        if (strcmp(a, "on") == 0 || strcmp(a, "1") == 0) {
+            ts_set_paused(true);
+        } else if (strcmp(a, "off") == 0 || strcmp(a, "0") == 0) {
+            ts_set_paused(false);
+        } else if (strcmp(a, "toggle") == 0) {
+            ts_set_paused(!ts_is_paused());
+        } else {
+            printf("pause: use 'pause' / 'pause on' / 'pause off'\n");
+            return 1;
+        }
+    } else {
+        ts_set_paused(!ts_is_paused());
+    }
+    printf("pause: %s\n", ts_is_paused() ? "on (fish/bubbles/food/clock frozen)" : "off");
+    return 0;
+}
+
+static int cmd_cfg(int argc, char **argv)
+{
+    if (argc > 1) {
+        if (strcmp(argv[1], "reset") == 0) {
+            ts_cfg_reset();
+            printf("cfg: nvs erased, defaults restored (theme 0, tod 0.42, day 600s, rotate 600s on)\n");
+            return 0;
+        }
+        printf("cfg: unknown '%s' (use 'cfg' or 'cfg reset')\n", argv[1]);
+        return 1;
+    }
+    ts_stats_t st;
+    ts_get_stats(&st);
+    printf("cfg: nvs 'fishbox' (auto-saved on change) theme=%d:%s tod=%.3f day=%.0fs rotate=%.0fs/%s\n",
+           st.theme_idx, st.theme, st.tod, st.day_sec, st.rotate_sec, st.rotate_enabled ? "on" : "off");
+    printf("     use 'cfg reset' to erase nvs and restore defaults\n");
+    return 0;
+}
+
+static int cmd_key(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    uint32_t sn = 0, ln = 0;
+    bsp_button_counters(&sn, &ln);
+    printf("boot: ready=%d level=%d (0=pressed) short=%u long=%u\n", bsp_button_is_ready() ? 1 : 0,
+           bsp_button_level(), (unsigned)sn, (unsigned)ln);
+    return 0;
+}
+
+static const esp_console_cmd_t s_cmds[] = {
+    {.command = "id", .help = "Print chip / flash / psram / lcd / touch info", .func = &cmd_id},
+    {.command = "selftest", .help = "Run LCD test patterns", .func = &cmd_selftest},
+    {.command = "scan", .help = "Scan I2C bus (touch)", .func = &cmd_scan},
+    {.command = "touch", .help = "Wait up to 3s for a touch and print x,y", .func = &cmd_touch},
+    {.command = "traw", .help = "Dump touch regs: traw [secs] (1..60, default 8)", .func = &cmd_traw},
+    {.command = "tdump", .help = "Print recorded touch raw samples", .func = &cmd_tdump},
+    {.command = "tclear", .help = "Clear recorded touch samples", .func = &cmd_tclear},
+    {.command = "fps", .help = "Run M1 fps test: fps [frames=240]", .func = &cmd_fps},
+    {.command = "demo", .help = "Show sprite demo for a while: demo [secs=20]", .func = &cmd_demo},
+    {.command = "scene", .help = "Print M2 aquarium stats (fps/tod/level)", .func = &cmd_scene},
+    {.command = "tod", .help = "Set virtual time of day: tod [0..1] (0=midnight 0.5=noon)", .func = &cmd_tod},
+    {.command = "day", .help = "Set virtual day length in seconds: day [10..86400]", .func = &cmd_day},
+    {.command = "theme", .help = "List/switch tank themes: theme [idx|id|next]", .func = &cmd_theme},
+    {.command = "rotate", .help = "Auto theme rotation: rotate [sec|off] (default 600s)", .func = &cmd_rotate},
+    {.command = "feed", .help = "Drop food: feed [n] or feed x y [n]", .func = &cmd_feed},
+    {.command = "scare", .help = "Scare fish away: scare [x y]", .func = &cmd_scare},
+    {.command = "pause", .help = "Pause/resume animation: pause [on|off]", .func = &cmd_pause},
+    {.command = "cfg", .help = "Show/reset NVS settings: cfg [reset]", .func = &cmd_cfg},
+    {.command = "key", .help = "Show BOOT pin level and event counters", .func = &cmd_key},
+};
+
+void console_start_repl(void)
+{
+    for (size_t i = 0; i < sizeof(s_cmds) / sizeof(s_cmds[0]); i++) {
+        esp_err_t err = esp_console_cmd_register(&s_cmds[i]);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "register '%s' failed: %s", s_cmds[i].command, esp_err_to_name(err));
+        }
+    }
+    esp_console_register_help_command();
+
+    esp_console_repl_t *repl = NULL;
+    esp_console_repl_config_t repl_cfg = ESP_CONSOLE_REPL_CONFIG_DEFAULT();
+    repl_cfg.prompt = "fishbox>";
+    repl_cfg.max_cmdline_length = 128;
+
+    esp_console_dev_uart_config_t hw_cfg = ESP_CONSOLE_DEV_UART_CONFIG_DEFAULT();
+    esp_err_t err = esp_console_new_repl_uart(&hw_cfg, &repl_cfg, &repl);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "esp_console_new_repl_uart failed: %s", esp_err_to_name(err));
+        return;
+    }
+    err = esp_console_start_repl(repl);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "esp_console_start_repl failed: %s", esp_err_to_name(err));
+    }
+}

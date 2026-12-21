@@ -1,0 +1,16 @@
+# ESP-IDF 本地产物
+build/
+sdkconfig
+sdkconfig.old
+README.old
+
+# 编辑器 / 工作区
+.vscode/
+.workbuddy/
+*.miora
+__pycache__/
+*.pyc
+
+# 大体积生成图与原始照片（不进 git；素材源图见 assets_src/）
+art_src/
+微信图片_*.jpg
