@@ -496,58 +496,96 @@ static void make_slim_sprite(fish_t *f)
     }
 }
 
-/* ---------- 水母：半透明伞盖 + 伞裙 + 触须 ---------- */
+/* ---------- 水母：伞盖几何常量（与 tools/fish_preview.py 一致） ---------- */
+#define J_CY    0.22f   /* 伞盖中心 y / h */
+#define J_RX    0.42f   /* 伞盖半宽 / w */
+#define J_RY    0.21f   /* 伞盖竖半径 / h */
+#define J_RIM   1.10f   /* 伞缘 t 值（cy + J_RIM*ry） */
+#define J_HWB   0.26f   /* 伞缘向内收的比例（hw = rx*(1 - J_HWB*t^2)） */
+#define J_TENT_EXT 1.35f /* 触须可垂到精灵框下方的延长系数 */
+
+/* RGB565 线性混合：a=0..256 */
+static inline uint16_t fish_blend(uint16_t d, uint16_t s, int a)
+{
+    if (a >= 256) {
+        return s;
+    }
+    if (a <= 0) {
+        return d;
+    }
+    int dr = (d >> 11) & 0x1F;
+    int dg = (d >> 5) & 0x3F;
+    int db = d & 0x1F;
+    int sr = (s >> 11) & 0x1F;
+    int sg = (s >> 5) & 0x3F;
+    int sb = s & 0x1F;
+    int r = dr + (((sr - dr) * a) >> 8);
+    int g = dg + (((sg - dg) * a) >> 8);
+    int b = db + (((sb - db) * a) >> 8);
+    return (uint16_t)((r << 11) | (g << 5) | b);
+}
+
+/* ---------- 水母：圆顶伞盖 + 连续扇贝伞缘（触须在 draw_jelly 中实时绘制） ---------- */
 static void make_jelly_sprite(fish_t *f)
 {
     int w = f->w, h = f->h;
     float cx = (float)w * 0.5f;
-    float cy = (float)h * 0.30f;
-    float rx = (float)w * 0.42f;
-    float ry = (float)h * 0.27f;
+    float cy = (float)h * J_CY;
+    float rx = (float)w * J_RX;
+    float ry = (float)h * J_RY;
+    float rim_y = cy + ry * J_RIM;
+    float rim_hw = rx * (1.0f - J_HWB * J_RIM * J_RIM);
+    uint16_t edge_top = ts_dim565(f->body, 150);
+    uint16_t edge_low = ts_dim565(f->belly, 180);
+    float fringe_max = ry * 0.48f;
 
     for (int y = 0; y < h; y++) {
         for (int x = 0; x < w; x++) {
             uint16_t c = 0;
-            float u = ((float)x - cx) / rx;
-            float v = ((float)y - cy) / ry;
-            if (v <= 0.05f) {
-                float e = u * u + v * v;
-                if (e <= 1.0f) {
+            float dx = (float)x - cx;
+            float t = ((float)y - cy) / ry;
+            if (t <= J_RIM) {
+                float hw;
+                if (t <= 0.0f) {
+                    float q = 1.0f - t * t;
+                    hw = (q > 0.0f) ? rx * sqrtf(q) : 0.0f;
+                } else {
+                    hw = rx * (1.0f - J_HWB * t * t);
+                }
+                if (fabsf(dx) <= hw) {
                     c = f->body;
-                    if (e > 0.72f) {
-                        c = f->belly; /* 淡粉伞缘 */
-                    } else if (v > -0.10f) {
-                        c = ts_dim565(f->belly, 232);
+                    if (t > 0.62f) {
+                        int a = (int)((t - 0.62f) / 0.48f * 256.0f);
+                        if (a > 256) {
+                            a = 256;
+                        }
+                        if (a < 0) {
+                            a = 0;
+                        }
+                        c = fish_blend(f->body, f->belly, a);
                     }
-                    if (e < 0.26f && v < -0.25f) {
-                        c = f->patch; /* 顶部高光 */
+                    float hu = (dx + rx * 0.30f) / (rx * 0.32f);
+                    float hv = ((float)y - (cy - ry * 0.45f)) / (ry * 0.25f);
+                    float he = hu * hu + hv * hv;
+                    if (he < 1.0f) {
+                        c = (he < 0.45f) ? f->patch : fish_blend(c, f->patch, 120);
+                    }
+                    if (hw - fabsf(dx) < 1.0f || (float)y - (cy - ry) < 1.0f) {
+                        c = (t > 0.30f) ? edge_low : edge_top;
                     }
                 }
-            } else if (fabsf(u) <= 1.0f && v < 0.26f) {
-                /* 伞裙短褶 */
-                if ((x & 1) == 0) {
-                    c = ts_dim565(f->fin, 235);
+            } else if ((float)y <= rim_y + fringe_max + 1.0f) {
+                float u = dx / rim_hw;
+                if (u >= -1.0f && u <= 1.0f) {
+                    float sc = fabsf(ts_wsinf(TS_PI * 2.5f * u));
+                    float taper = 0.35f + 0.65f * sqrtf(1.0f - u * u);
+                    float depth = ry * (0.06f + 0.42f * sc) * taper;
+                    if ((float)y - rim_y <= depth) {
+                        c = (sc > 0.55f) ? f->belly : ts_dim565(f->belly, 220);
+                    }
                 }
             }
             f->spr_r[(size_t)y * w + x] = c;
-        }
-    }
-    /* 5 条触须：自伞缘垂下，略弯；绘制时触须随行摆动 */
-    for (int k = 0; k < 5; k++) {
-        float ux = -0.72f + 0.36f * (float)k;
-        float x0 = cx + ux * rx;
-        float y0 = cy + ry * (0.86f + 0.06f * (float)(k & 1));
-        float len = (float)h - y0 - 1.0f;
-        float ph = (float)k * 1.3f;
-        uint16_t col = (k & 1) ? f->fin : f->belly;
-        for (float s = 0.0f; s < len; s += 0.5f) {
-            float f2 = s / len;
-            float xx = x0 + ts_wsinf(ph + f2 * 4.2f) * (1.8f * f2);
-            int px = (int)lroundf(xx);
-            int py = (int)(y0 + s);
-            if (px >= 0 && px < w && py >= 0 && py < h) {
-                f->spr_r[(size_t)py * w + px] = (f2 > 0.72f) ? ts_dim565(col, 228) : col;
-            }
         }
     }
 }
@@ -584,7 +622,7 @@ void fish_init(fish_t *f, const fish_spec_t *sp, int idx)
 
     if (f->shape == FISH_SHAPE_JELLY) {
         f->cx = (float)f->w * 0.5f;
-        f->cy = (float)f->h * 0.30f;
+        f->cy = (float)f->h * J_CY;
     } else {
         float k = (f->shape == FISH_SHAPE_KOI) ? 0.58f
                 : (f->shape == FISH_SHAPE_SLIM) ? 0.57f
@@ -642,19 +680,49 @@ static inline uint16_t fish_dim(uint16_t c, int b)
     return (uint16_t)((r << 11) | (g << 5) | bl);
 }
 
-/* ---------- 水母绘制：伞盖脉动 + 触须随行摆动 ---------- */
+/* ---------- 水母触须表：u=伞缘位置(-1..1)、lenf=占可用垂长比例、amp=摆幅(局部px)、ph=相位、thick=口腕 ---------- */
+typedef struct {
+    float u;
+    float lenf;
+    float amp;
+    float ph;
+    uint8_t thick;
+} jelly_tent_t;
+
+static const jelly_tent_t k_jelly_tents[] = {
+    /* 口腕 3 条（粉白、粗 2px，自伞下中央垂出） */
+    {-0.30f, 0.56f, 1.5f, 0.0f, 1},
+    {0.02f, 0.68f, 1.7f, 0.6f, 1},
+    {0.32f, 0.50f, 1.4f, 1.2f, 1},
+    /* 伞缘细触须 6 条（蓝白、1px） */
+    {-0.88f, 0.86f, 2.3f, 1.9f, 0},
+    {-0.64f, 0.70f, 2.1f, 2.6f, 0},
+    {-0.44f, 0.80f, 2.4f, 3.3f, 0},
+    {0.44f, 0.74f, 2.2f, 4.0f, 0},
+    {0.64f, 0.92f, 2.5f, 4.7f, 0},
+    {0.88f, 0.78f, 2.2f, 5.4f, 0},
+};
+
+/* ---------- 水母绘制：伞盖脉动 + 锚在伞缘的口腕/触须（先画触须，再由伞盖盖住根部） ---------- */
 static void draw_jelly(fish_t *f, int b256)
 {
     int w = f->w, h = f->h;
     float s = f->zk;
     float pl = ts_wsinf(f->phase);
-    float sx = s * (1.0f + 0.075f * pl);
-    float sy = s * (1.0f - 0.055f * pl);
+    float sx = s * (1.0f + 0.085f * pl);
+    float sy = s * (1.0f - 0.060f * pl);
     float Cx = FISH_VP_X + (f->x - FISH_VP_X) * s;
     float Cy = FISH_VP_Y + (f->y - FISH_VP_Y) * s;
-    float hw = (float)w * 0.5f * sx + 3.0f;
-    float up = f->cy * sy + 3.0f;
-    float dn = ((float)(h - 1) - f->cy) * sy + 5.0f;
+    float rx = (float)w * J_RX;
+    float ry = (float)h * J_RY;
+    float fcx = f->cx;
+    float fcy = f->cy;
+    float rim_y = fcy + ry * J_RIM;
+    float rim_hw = rx * (1.0f - J_HWB * J_RIM * J_RIM);
+    float avail = ((float)(h - 1) - rim_y) * J_TENT_EXT;
+    float hw = ((float)w * 0.5f + 4.6f) * sx + 2.0f;
+    float up = fcy * sy + 3.0f;
+    float dn = ((float)(h - 1) - fcy) * sy + 0.36f * ((float)(h - 1) - rim_y) * sy + 5.0f;
     ts_add_rect((int)(Cx - hw) - 1, (int)(Cy - up) - 1,
                 (int)(2.0f * hw) + 4, (int)(up + dn) + 4);
     int xa = (int)(Cx - hw);
@@ -684,37 +752,85 @@ static void draw_jelly(fish_t *f, int b256)
         zf = 100;
     }
     int b_eff = (b256 * (84 + zf * 16 / 100)) / 100;
+
+    /* 1) 口腕 / 触须：根在伞缘内侧（被伞盖遮住），横向随行波摆动；游动时整体拖尾前倾 */
+    float lean = -f->vx * 0.06f;
+    if (lean < -1.8f) {
+        lean = -1.8f;
+    }
+    if (lean > 1.8f) {
+        lean = 1.8f;
+    }
+    int nt = (int)(sizeof(k_jelly_tents) / sizeof(k_jelly_tents[0]));
+    for (int k = 0; k < nt; k++) {
+        const jelly_tent_t *tt = &k_jelly_tents[k];
+        float len_s = tt->lenf * avail * sy;
+        if (len_s < 2.0f) {
+            continue;
+        }
+        float root_x = Cx + (tt->u * rim_hw) * sx;
+        float root_y = Cy + ((rim_y - 1.0f) - fcy) * sy;
+        int r0 = (int)lroundf(root_y);
+        int r1 = (int)floorf(root_y + len_s);
+        if (r0 < ya) {
+            r0 = ya;
+        }
+        if (r1 > yb) {
+            r1 = yb;
+        }
+        if (r0 > r1) {
+            continue;
+        }
+        float wph = f->phase * 1.5f + tt->ph;
+        uint16_t col = fish_dim(tt->thick ? f->belly : f->fin, b_eff);
+        float amp = tt->amp * (tt->thick ? 0.70f : 1.0f) * sx;
+        for (int py = r0; py <= r1; py++) {
+            float t = ((float)py - root_y) / len_s;
+            if (t < 0.0f) {
+                t = 0.0f;
+            } else if (t > 1.0f) {
+                t = 1.0f;
+            }
+            float sway = amp * t * sqrtf(t) * ts_wsinf(wph - 3.2f * t);
+            int xi = (int)lroundf(root_x + sway + lean * t * t);
+            int a = tt->thick ? (int)(235.0f - 70.0f * t) : (int)(210.0f - 65.0f * t);
+            uint16_t *row = &ts_fb[(size_t)py * TS_W];
+            if (xi >= xa && xi <= xb) {
+                row[xi] = fish_blend(row[xi], col, a);
+            }
+            if (tt->thick && xi + 1 >= xa && xi + 1 <= xb) {
+                float taper = 1.0f - (t - 0.60f) / 0.35f;
+                if (t <= 0.60f) {
+                    taper = 1.0f;
+                }
+                if (taper > 0.02f) {
+                    row[xi + 1] = fish_blend(row[xi + 1], col, (int)(a * 0.62f * taper));
+                }
+            }
+        }
+    }
+
+    /* 2) 伞盖精灵（无横向剪切，随脉动缩放；盖住触须根部） */
     float inv_sx = 1.0f / sx;
     float inv_sy = 1.0f / sy;
-    float fcx = f->cx;
-    float fcy = f->cy;
-    float tail_len = (float)h - fcy;
     const uint16_t *spr = f->spr_r;
     for (int py = ya; py <= yb; py++) {
         float ly = ((float)py - Cy) * inv_sy;
-        float wf = ly / tail_len;
-        if (wf < 0.0f) {
-            wf = 0.0f;
-        } else if (wf > 1.0f) {
-            wf = 1.0f;
+        int row = (int)floorf(fcy + ly + 0.5f);
+        if ((unsigned)row >= (unsigned)h) {
+            continue;
         }
-        float sway = 2.6f * wf * sqrtf(wf) * ts_wsinf(f->phase + (fcy + ly) * 0.16f);
         uint16_t *dst = &ts_fb[(size_t)py * TS_W];
+        const uint16_t *sp = &spr[(size_t)row * w];
         for (int px = xa; px <= xb; px++) {
-            float lx = ((float)px - Cx) * inv_sx;
-            int col = (int)(fcx + lx + sway + 64.0f) - 64;
+            int col = (int)floorf(fcx + ((float)px - Cx) * inv_sx + 0.5f);
             if ((unsigned)col >= (unsigned)w) {
                 continue;
             }
-            int row = (int)(fcy + ly + 64.0f) - 64;
-            if ((unsigned)row >= (unsigned)h) {
-                continue;
+            uint16_t c = sp[col];
+            if (c) {
+                dst[px] = fish_dim(c, b_eff);
             }
-            uint16_t c = spr[(size_t)row * w + col];
-            if (!c) {
-                continue;
-            }
-            dst[px] = fish_dim(c, b_eff);
         }
     }
 }
@@ -945,6 +1061,10 @@ void fish_step_and_draw(fish_t *f, float dt, int b256)
         }
         f->thrust += (tgt - f->thrust) * kt;
         speed_mul = forced ? forced_mul : (0.72f + 0.46f * f->thrust);
+    }
+    if (jelly) {
+        /* 水母：伞盖收缩时推进、舒张时滑行 */
+        speed_mul = 0.55f + 0.75f * (0.5f - 0.5f * ts_wsinf(f->phase));
     }
 
     float tvx = dx / d * f->speed * speed_mul;

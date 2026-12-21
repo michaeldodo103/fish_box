@@ -35,6 +35,34 @@ def sin_n(a):
     return math.sin(a)
 
 
+def blend565(d, s, a):
+    """与 C 端 fish_blend 一致：a=0..256 的 RGB565 线性混合"""
+    if a >= 256:
+        return s
+    dr, dg, db = (d >> 11) & 31, (d >> 5) & 63, d & 31
+    sr, sg, sb = (s >> 11) & 31, (s >> 5) & 63, s & 31
+    r = dr + (((sr - dr) * a) >> 8)
+    g = dg + (((sg - dg) * a) >> 8)
+    b = db + (((sb - db) * a) >> 8)
+    return (r << 11) | (g << 5) | b
+
+
+# 水母伞盖几何（与 fish.c 一致）
+J_CY, J_RX, J_RY, J_RIM, J_HWB = 0.22, 0.42, 0.21, 1.10, 0.26
+# 触须表：u（伞缘位置）、长度占可用垂长比例、摆幅（局部像素）、相位、是否口腕
+J_TENTS = [
+    (-0.30, 0.56, 1.5, 0.0, 1),
+    (0.02, 0.68, 1.7, 0.6, 1),
+    (0.32, 0.50, 1.4, 1.2, 1),
+    (-0.88, 0.86, 2.3, 1.9, 0),
+    (-0.64, 0.70, 2.1, 2.6, 0),
+    (-0.44, 0.80, 2.4, 3.3, 0),
+    (0.44, 0.74, 2.2, 4.0, 0),
+    (0.64, 0.92, 2.5, 4.7, 0),
+    (0.88, 0.78, 2.2, 5.4, 0),
+]
+
+
 class Fish:
     pass
 
@@ -269,37 +297,46 @@ def make_sprite(shape, pat, w, h, body, belly, fin, patch):
         f.spr[ey + 1][ex] = 0x10A2; f.spr[ey + 1][ex + 1] = 0x10A2
         f.cx, f.cy = w * 0.57, h * 0.5
     elif shape == 'jelly':
-        f.cx, f.cy = w * 0.5, h * 0.30
-        cx = w * 0.5; cy = h * 0.30; rx = w * 0.42; ry = h * 0.27
+        # 只有伞盖 + 连续扇贝形伞缘；触须由 draw_jelly 实时画（锚在伞缘上）
+        cx, cy = w * 0.5, h * J_CY
+        f.cx, f.cy = cx, cy
+        rx, ry = w * J_RX, h * J_RY
+        rim_y = cy + ry * J_RIM
+        rim_hw = rx * (1 - J_HWB * J_RIM * J_RIM)
+        edge_top, edge_low = dim(body, 150), dim(belly, 180)
+        fringe_max = ry * 0.48
         for y in range(h):
             for x in range(w):
                 c = 0
-                u = (x - cx) / rx; v = (y - cy) / ry
-                if v <= 0.05:
-                    e = u * u + v * v
-                    if e <= 1.0:
+                dx = x - cx
+                t = (y - cy) / ry
+                if t <= J_RIM:
+                    if t <= 0:
+                        q = 1 - t * t
+                        hw = rx * math.sqrt(q) if q > 0 else 0.0
+                    else:
+                        hw = rx * (1 - J_HWB * t * t)
+                    if abs(dx) <= hw:
                         c = body
-                        if e > 0.72: c = belly
-                        elif v > -0.10: c = dim(belly, 232)
-                        if e < 0.26 and v < -0.25: c = patch
-                elif abs(u) <= 1.0 and v < 0.26:
-                    if (x & 1) == 0: c = dim(fin, 235)
+                        if t > 0.62:
+                            a = int((t - 0.62) / 0.48 * 256)
+                            c = blend565(body, belly, max(0, min(256, a)))
+                        hu = (dx + rx * 0.30) / (rx * 0.32)
+                        hv = (y - (cy - ry * 0.45)) / (ry * 0.25)
+                        he = hu * hu + hv * hv
+                        if he < 1.0:
+                            c = patch if he < 0.45 else blend565(c, patch, 120)
+                        if hw - abs(dx) < 1.0 or y - (cy - ry) < 1.0:
+                            c = edge_low if t > 0.30 else edge_top
+                elif y <= rim_y + fringe_max + 1:
+                    u = dx / rim_hw
+                    if abs(u) <= 1.0:
+                        sc = abs(sin_n(math.pi * 2.5 * u))
+                        taper = 0.35 + 0.65 * math.sqrt(1 - u * u)
+                        depth = ry * (0.06 + 0.42 * sc) * taper
+                        if y - rim_y <= depth:
+                            c = belly if sc > 0.55 else dim(belly, 220)
                 f.spr[y][x] = c
-        for k in range(5):
-            ux = -0.72 + 0.36 * k
-            x0 = cx + ux * rx
-            y0 = cy + ry * (0.86 + 0.06 * (k & 1))
-            ln = h - y0 - 1.0
-            ph = k * 1.3
-            col = fin if (k & 1) else belly
-            s = 0.0
-            while s < ln:
-                f2 = s / ln
-                xx = x0 + sin_n(ph + f2 * 4.2) * (1.8 * f2)
-                px, py = round(xx), int(y0 + s)
-                if 0 <= px < w and 0 <= py < h:
-                    f.spr[py][px] = dim(col, 228) if f2 > 0.72 else col
-                s += 0.5
     return f
 
 
@@ -312,9 +349,81 @@ MOT = {
 }
 
 
+def mix8(d, s, a):
+    return (d[0] + (((s[0] - d[0]) * a) >> 8),
+            d[1] + (((s[1] - d[1]) * a) >> 8),
+            d[2] + (((s[2] - d[2]) * a) >> 8))
+
+
+def draw_jelly(img, f, x, y, s=1.0, phase=0.0, b256=256, vx=0.0):
+    """水母：先画锚在伞缘上的口腕/触须，再画伞盖精灵（根部被伞盖遮住）。公式与 fish.c 一致。"""
+    w, h = f.w, f.h
+    pl = sin_n(phase)
+    sx = s * (1.0 + 0.085 * pl)
+    sy = s * (1.0 - 0.060 * pl)
+    Cx, Cy = x, y
+    rx, ry = w * J_RX, h * J_RY
+    fcx, fcy = f.cx, f.cy
+    rim_y = fcy + ry * J_RIM
+    rim_hw = rx * (1 - J_HWB * J_RIM * J_RIM)
+    avail = ((h - 1) - rim_y) * 1.35  # 触须可垂到精灵框下方（实时绘制不受框限制）
+    zf = max(0, min(100, int((s - 0.82) * 416.0)))
+    b_eff = b256 * (84 + zf * 16 // 100) // 100
+    pix = img.load()
+    IW, IH = img.size
+    lean = max(-1.8, min(1.8, -vx * 0.06))
+
+    # 1) 触须（细，蓝白）与口腕（粗 2px，粉白）
+    for (u, lf, amp, ph, thick) in J_TENTS:
+        len_s = lf * avail * sy
+        if len_s < 2.0:
+            continue
+        rls_x = Cx + (u * rim_hw) * sx
+        rls_y = Cy + ((rim_y - 1.0) - fcy) * sy
+        y0 = int(round(rls_y))
+        y1 = int(math.floor(rls_y + len_s))
+        wph = phase * 1.5 + ph
+        col = rgb565(dim(f.belly if thick else f.fin, b_eff))
+        a_amp = amp * (0.70 if thick else 1.0) * sx
+        for py in range(max(0, y0), min(IH - 1, y1) + 1):
+            tt = (py - rls_y) / len_s
+            tt = 0.0 if tt < 0 else (1.0 if tt > 1 else tt)
+            sway = a_amp * tt * math.sqrt(tt) * sin_n(wph - 3.2 * tt)
+            xi = int(round(rls_x + sway + lean * tt * tt))
+            a = int((235 - 70 * tt) if thick else (210 - 65 * tt))
+            if 0 <= xi < IW:
+                pix[xi, py] = mix8(pix[xi, py], col, a)
+            if thick and 0 <= xi + 1 < IW:
+                taper = max(0.0, 1.0 - max(0.0, tt - 0.60) / 0.35)
+                if taper > 0.02:
+                    pix[xi + 1, py] = mix8(pix[xi + 1, py], col, int(a * 0.62 * taper))
+
+    # 2) 伞盖精灵（无横向剪切，随脉动缩放）
+    hw = (w * 0.5 + 4.6) * sx + 2.0
+    up = fcy * sy + 3.0
+    dn = ((h - 1) - fcy) * sy + 0.36 * (h - 1 - (fcy + h * J_RY * J_RIM)) * sy + 5.0
+    xa = max(0, int(Cx - hw)); xb = min(IW - 1, int(Cx + hw) + 1)
+    ya = max(0, int(Cy - up)); yb = min(IH - 1, int(Cy + dn) + 1)
+    for py in range(ya, yb + 1):
+        ly = (py - Cy) / sy
+        row = int(math.floor(fcy + ly + 0.5))
+        if row < 0 or row >= h:
+            continue
+        for pxi in range(xa, xb + 1):
+            col = int(math.floor(fcx + (pxi - Cx) / sx + 0.5))
+            if col < 0 or col >= w:
+                continue
+            c = f.spr[row][col]
+            if c:
+                pix[pxi, py] = rgb565(dim(c, b_eff))
+    return (xa, ya, xb, yb)
+
+
 def draw_fish(img, f, x, y, scale=1.0, pitch=0.0, phase=0.0, thrust=0.8, turn_pr=None,
-              turn_from=1, facing=1, b256=256):
+              turn_from=1, facing=1, b256=256, vx=0.0):
     """把鱼画到 PIL Image（RGBA 直接 setpixel），返回 bbox。公式与 fish.c 对齐。"""
+    if f.shape == 'jelly':
+        return draw_jelly(img, f, x, y, scale, phase, b256, vx)
     w, h = f.w, f.h
     squash = 1.0
     if turn_pr is not None:
