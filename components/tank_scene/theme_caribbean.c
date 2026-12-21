@@ -79,21 +79,27 @@ static float caribbean_bubble_floor(float x)
 }
 
 static const fish_spec_t k_caribbean_fish[] = {
-    /* 小丑鱼：橙底白环带黑边 */
+    /* 小丑鱼 ×2：橙底白环带黑边；贴珊瑚下层 */
     {32, 18, 36.0f, TS_RGB(255, 122, 16), TS_RGB(255, 170, 70), TS_RGB(255, 150, 40), 0xFFFF,
-     FISH_SHAPE_OVAL, FISH_PAT_CLOWN},
+     FISH_SHAPE_OVAL, FISH_PAT_CLOWN, 0.50f, 0.95f},
     {30, 17, 34.0f, TS_RGB(255, 122, 16), TS_RGB(255, 170, 70), TS_RGB(255, 150, 40), 0xFFFF,
-     FISH_SHAPE_OVAL, FISH_PAT_CLOWN},
-    /* 蓝吊：宝蓝身 + 深色斑块 + 黄尾 */
+     FISH_SHAPE_OVAL, FISH_PAT_CLOWN, 0.50f, 0.95f},
+    /* 蓝吊 ×2：宝蓝身 + 深色斑块 + 黄尾；中层 */
     {38, 20, 34.0f, TS_RGB(20, 92, 220), TS_RGB(90, 160, 245), TS_RGB(255, 220, 50), TS_RGB(10, 20, 60),
-     FISH_SHAPE_OVAL, FISH_PAT_BLUETANG},
+     FISH_SHAPE_OVAL, FISH_PAT_BLUETANG, 0.15f, 0.70f},
     {35, 19, 36.0f, TS_RGB(20, 92, 220), TS_RGB(90, 160, 245), TS_RGB(255, 220, 50), TS_RGB(10, 20, 60),
-     FISH_SHAPE_OVAL, FISH_PAT_BLUETANG},
-    /* 黄尾笛鲷：银身 + 黄侧线 + 黄尾 */
+     FISH_SHAPE_OVAL, FISH_PAT_BLUETANG, 0.15f, 0.70f},
+    /* 黄尾笛鲷 ×2：银身 + 黄侧线 + 黄尾；中上层 */
     {40, 17, 42.0f, TS_RGB(205, 215, 225), TS_RGB(245, 248, 250), TS_RGB(255, 215, 60), TS_RGB(255, 205, 50),
-     FISH_SHAPE_OVAL, FISH_PAT_SNAPPER},
+     FISH_SHAPE_OVAL, FISH_PAT_SNAPPER, 0.10f, 0.65f},
     {37, 16, 44.0f, TS_RGB(205, 215, 225), TS_RGB(245, 248, 250), TS_RGB(255, 215, 60), TS_RGB(255, 205, 50),
-     FISH_SHAPE_OVAL, FISH_PAT_SNAPPER},
+     FISH_SHAPE_OVAL, FISH_PAT_SNAPPER, 0.10f, 0.65f},
+    /* 狮子鱼：奶白底 + 锈红/暗红竖带，慢游于珊瑚上方 */
+    {38, 26, 18.0f, TS_RGB(246, 224, 206), TS_RGB(252, 242, 232), TS_RGB(214, 88, 60), TS_RGB(140, 48, 38),
+     FISH_SHAPE_OVAL, FISH_PAT_LION, 0.45f, 0.95f},
+    /* 梭鱼：青灰背 + 银侧 + 暗色横带，细长快游于上层 */
+    {54, 14, 30.0f, TS_RGB(86, 112, 134), TS_RGB(238, 244, 248), TS_RGB(98, 118, 132), TS_RGB(214, 226, 234),
+     FISH_SHAPE_SLIM, FISH_PAT_BARRACUDA, 0.00f, 0.55f},
 };
 
 static bool s_warned;

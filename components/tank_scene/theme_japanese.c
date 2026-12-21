@@ -135,21 +135,25 @@ static float japanese_bubble_floor(float x)
 }
 
 static const fish_spec_t k_japanese_fish[] = {
-    /* 红白锦鲤（慢游） */
+    /* 红白锦鲤（慢游）；中下层 */
     {48, 20, 16.0f, 0xFFFF, TS_RGB(232, 232, 224), TS_RGB(250, 150, 110), TS_RGB(232, 34, 34),
-     FISH_SHAPE_KOI, FISH_PAT_KOHACU},
+     FISH_SHAPE_KOI, FISH_PAT_KOHACU, 0.30f, 0.95f},
     /* 黄金锦鲤 */
     {44, 19, 15.0f, TS_RGB(255, 202, 44), TS_RGB(255, 236, 142), TS_RGB(255, 168, 40), 0xFFFF,
-     FISH_SHAPE_KOI, FISH_PAT_GOLD},
-    /* 青鳉 4 条：青背银腹细长小鱼 */
+     FISH_SHAPE_KOI, FISH_PAT_GOLD, 0.30f, 0.95f},
+    /* 别甲锦鲤：白底黑斑 */
+    {46, 19, 15.0f, TS_RGB(246, 244, 236), TS_RGB(250, 248, 242), TS_RGB(244, 238, 228), TS_RGB(34, 34, 40),
+     FISH_SHAPE_KOI, FISH_PAT_BEKKO, 0.30f, 0.95f},
+    /* 青鳉 2 条：青背银腹细长小鱼；中上层 */
     {24, 10, 30.0f, TS_RGB(74, 128, 140), TS_RGB(232, 238, 232), TS_RGB(176, 208, 208), TS_RGB(214, 226, 214),
-     FISH_SHAPE_SLIM, FISH_PAT_MEDAKA},
+     FISH_SHAPE_SLIM, FISH_PAT_MEDAKA, 0.12f, 0.80f},
     {23, 10, 32.0f, TS_RGB(74, 128, 140), TS_RGB(232, 238, 232), TS_RGB(176, 208, 208), TS_RGB(214, 226, 214),
-     FISH_SHAPE_SLIM, FISH_PAT_MEDAKA},
-    {25, 10, 28.0f, TS_RGB(86, 138, 146), TS_RGB(236, 240, 234), TS_RGB(182, 212, 212), TS_RGB(220, 230, 220),
-     FISH_SHAPE_SLIM, FISH_PAT_MEDAKA},
-    {22, 9, 34.0f, TS_RGB(86, 138, 146), TS_RGB(236, 240, 234), TS_RGB(182, 212, 212), TS_RGB(220, 230, 220),
-     FISH_SHAPE_SLIM, FISH_PAT_MEDAKA},
+     FISH_SHAPE_SLIM, FISH_PAT_MEDAKA, 0.12f, 0.80f},
+    /* 黄金青鳉 2 条：金橙背 + 浅金侧带 */
+    {25, 10, 28.0f, TS_RGB(244, 188, 104), TS_RGB(255, 232, 178), TS_RGB(250, 204, 122), TS_RGB(255, 222, 150),
+     FISH_SHAPE_SLIM, FISH_PAT_MEDAKA, 0.12f, 0.80f},
+    {22, 9, 34.0f, TS_RGB(246, 194, 110), TS_RGB(255, 234, 184), TS_RGB(250, 206, 126), TS_RGB(255, 224, 154),
+     FISH_SHAPE_SLIM, FISH_PAT_MEDAKA, 0.12f, 0.80f},
 };
 
 static void japanese_build_bg(int lvl)

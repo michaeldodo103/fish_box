@@ -21,12 +21,20 @@ typedef enum {
     FISH_PAT_TANCHO,   /* 丹顶 */
     FISH_PAT_GOLD,     /* 黄金 */
     FISH_PAT_INK,      /* 墨鲤 */
+    FISH_PAT_BEKKO,    /* 别甲锦鲤：白底黑斑 */
     FISH_PAT_CLOWN,    /* 小丑鱼：橙底白环带黑边 */
     FISH_PAT_BLUETANG, /* 蓝吊：宝蓝身 + 深色斑块 + 黄尾 */
     FISH_PAT_SNAPPER,  /* 黄尾笛鲷：银身 + 黄侧线 + 黄尾 */
+    FISH_PAT_LION,     /* 狮子鱼：奶白底 + 锈红/暗红竖带 */
+    FISH_PAT_BARB,     /* 虎皮鱼：金黄底 + 黑色竖带 */
+    FISH_PAT_NEON,     /* 霓虹脂鲤：蓝背 + 亮青侧带 + 后半腹红 */
     FISH_PAT_MEDAKA,   /* 青鳉：青背银腹 */
     FISH_PAT_SPECKLE,  /* 鳕鱼：褐身斑点 + 浅侧线 */
-    FISH_PAT_CHAR,     /* 北极红点鲑：橄榄背红点 + 橙红鳍 */
+    FISH_PAT_CHAR,     /* 北极红点鲑：深橄榄背 + 稀疏橙红点 + 橙红鳍 */
+    FISH_PAT_CAPELIN,  /* 毛鳞鱼：蓝绿背 + 亮银侧带（群游小鱼） */
+    FISH_PAT_BARRACUDA,/* 梭鱼：青灰背 + 银侧 + 暗色横带 */
+    FISH_PAT_LUMP,     /* 圆鳍鱼：蓝灰圆身 + 深色云斑 + 白腹 */
+    FISH_PAT_FLAT,     /* 格陵兰鲽：炭灰扁平身 + 浅灰云斑 + 深色鳍 */
     FISH_PAT_JELLY,    /* 水母：半透明伞盖 + 淡粉边 */
 } fish_pat_t;
 
@@ -37,9 +45,10 @@ typedef struct {
     uint16_t patch; /* 花纹主色（红白/丹顶的红、墨鲤的白斑等） */
     uint8_t shape;
     uint8_t pat;
+    float y_lo, y_hi; /* 期望活动水层（占鱼区纵向 0..1），y_hi<=y_lo 表示全区 */
 } fish_spec_t;
 
-#define THEME_MAX_FISH 8
+#define THEME_MAX_FISH 12
 #define THEME_MAX_BUB  16
 
 typedef struct theme_desc {

@@ -161,16 +161,18 @@ static float tropical_bubble_floor(float x)
 }
 
 static const fish_spec_t k_tropical_fish[] = {
-    /* 橙红大 */
-    {42, 22, 30.0f, 0xF9A2, 0xFE8C, 0xF2C3, 0, FISH_SHAPE_SPINDLE, FISH_PAT_PLAIN},
-    /* 黄色小 */
-    {28, 15, 46.0f, 0xFE8A, 0xFF7B, 0xF253, 0, FISH_SHAPE_SPINDLE, FISH_PAT_PLAIN},
-    /* 蓝色中 */
-    {34, 18, 38.0f, 0x1C71, 0xC6BB, 0x1319, 0, FISH_SHAPE_SPINDLE, FISH_PAT_PLAIN},
-    /* 粉色中 */
-    {32, 17, 34.0f, 0xF906, 0xFE9A, 0xF126, 0, FISH_SHAPE_SPINDLE, FISH_PAT_PLAIN},
-    /* 青绿小 */
-    {26, 14, 52.0f, 0x1DCB, 0xAF77, 0x10C9, 0, FISH_SHAPE_SPINDLE, FISH_PAT_PLAIN},
+    /* 橙红大（纯色纺锤） */
+    {42, 22, 30.0f, 0xF9A2, 0xFE8C, 0xF2C3, 0, FISH_SHAPE_SPINDLE, FISH_PAT_PLAIN, 0.25f, 0.85f},
+    /* 虎皮鱼：金黄底 + 黑竖带（原黄色小） */
+    {28, 15, 46.0f, TS_RGB(250, 214, 78), TS_RGB(255, 240, 190), TS_RGB(244, 136, 66), TS_RGB(30, 28, 34),
+     FISH_SHAPE_SPINDLE, FISH_PAT_BARB, 0.10f, 0.60f},
+    /* 霓虹脂鲤：蓝背 + 亮青侧带 + 后半腹红（原蓝色中） */
+    {34, 18, 38.0f, TS_RGB(28, 96, 200), TS_RGB(236, 244, 250), TS_RGB(110, 228, 250), TS_RGB(250, 72, 58),
+     FISH_SHAPE_SPINDLE, FISH_PAT_NEON, 0.20f, 0.70f},
+    /* 粉色中（纯色纺锤） */
+    {32, 17, 34.0f, 0xF906, 0xFE9A, 0xF126, 0, FISH_SHAPE_SPINDLE, FISH_PAT_PLAIN, 0.20f, 0.80f},
+    /* 青绿小（纯色纺锤） */
+    {26, 14, 52.0f, 0x1DCB, 0xAF77, 0x10C9, 0, FISH_SHAPE_SPINDLE, FISH_PAT_PLAIN, 0.08f, 0.55f},
 };
 
 const theme_desc_t k_theme_tropical = {

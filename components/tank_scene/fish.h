@@ -23,6 +23,7 @@ typedef struct {
     uint16_t *spr_r;   /* 朝右精灵；朝左由绘制时镜像映射，无需 spr_l */
     uint16_t body, belly, fin, patch;
     uint8_t shape, pat;
+    float y_lo, y_hi;  /* 期望活动水层（占鱼区纵向 0..1），0/0=全区 */
 } fish_t;
 
 void fish_init(fish_t *f, const fish_spec_t *sp, int idx);

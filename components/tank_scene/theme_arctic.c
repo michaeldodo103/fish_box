@@ -5,7 +5,10 @@
 #include "tank_theme.h"
 
 /* 北冰洋主题（theme 4）：素材底图 ar_bg（冰架 + 冰柱 + 雪白石床 + 冷光）
- * 动态：冰藻 3 缕、气泡 6、鳕鱼 2 条 + 北极红点鲑 2 条 + 水母 2 只；夜晚极光冷绿柔光 */
+ * 动态：冰藻 3 缕、气泡 6；鱼群 5 种 10 条 + 水母 2 只：
+ *   北极鳕×2（中上层褐身斑点）、毛鳞鱼×4（上层亮银群游小鱼）、
+ *   北极红点鲑×2（中下层深橄榄背 + 橙红点/鳍）、圆鳍鱼×1（贴底蓝灰圆身）、
+ *   格陵兰鲽×1（贴底炭灰扁平身）；夜晚极光冷绿柔光 */
 
 static const char *TAG = "theme_arctic";
 
@@ -73,21 +76,36 @@ static float arctic_bubble_floor(float x)
 }
 
 static const fish_spec_t k_arctic_fish[] = {
-    /* 鳕鱼 2 条：褐身斑点 + 浅侧线 */
-    {46, 16, 22.0f, TS_RGB(118, 108, 80), TS_RGB(226, 220, 196), TS_RGB(106, 98, 74), TS_RGB(64, 58, 44),
-     FISH_SHAPE_SLIM, FISH_PAT_SPECKLE},
-    {42, 15, 24.0f, TS_RGB(126, 114, 84), TS_RGB(230, 224, 200), TS_RGB(112, 102, 76), TS_RGB(70, 62, 46),
-     FISH_SHAPE_SLIM, FISH_PAT_SPECKLE},
-    /* 北极红点鲑 2 条：橄榄背红点 + 橙红鳍 */
-    {40, 15, 30.0f, TS_RGB(84, 104, 94), TS_RGB(244, 206, 182), TS_RGB(232, 112, 62), TS_RGB(236, 92, 52),
-     FISH_SHAPE_SLIM, FISH_PAT_CHAR},
-    {38, 14, 32.0f, TS_RGB(90, 110, 98), TS_RGB(246, 212, 190), TS_RGB(232, 112, 62), TS_RGB(236, 92, 52),
-     FISH_SHAPE_SLIM, FISH_PAT_CHAR},
+    /* 北极鳕 2 条：褐黄背 + 深色斑点 + 奶白侧线；中上层 */
+    {48, 17, 24.0f, TS_RGB(148, 136, 110), TS_RGB(234, 228, 210), TS_RGB(120, 110, 88), TS_RGB(86, 76, 56),
+     FISH_SHAPE_SLIM, FISH_PAT_SPECKLE, 0.10f, 0.65f},
+    {40, 15, 26.0f, TS_RGB(154, 142, 116), TS_RGB(236, 230, 214), TS_RGB(126, 116, 94), TS_RGB(92, 82, 62),
+     FISH_SHAPE_SLIM, FISH_PAT_SPECKLE, 0.20f, 0.75f},
+    /* 毛鳞鱼群 4 条：蓝绿背 + 亮银侧带，上层快游小鱼 */
+    {24, 9, 42.0f, TS_RGB(96, 140, 170), TS_RGB(240, 247, 250), TS_RGB(186, 214, 228), TS_RGB(232, 244, 250),
+     FISH_SHAPE_SLIM, FISH_PAT_CAPELIN, 0.08f, 0.55f},
+    {22, 9, 44.0f, TS_RGB(104, 148, 178), TS_RGB(244, 248, 250), TS_RGB(190, 216, 230), TS_RGB(238, 248, 252),
+     FISH_SHAPE_SLIM, FISH_PAT_CAPELIN, 0.05f, 0.50f},
+    {23, 9, 40.0f, TS_RGB(90, 134, 164), TS_RGB(236, 244, 248), TS_RGB(180, 210, 226), TS_RGB(226, 240, 248),
+     FISH_SHAPE_SLIM, FISH_PAT_CAPELIN, 0.10f, 0.58f},
+    {21, 8, 45.0f, TS_RGB(110, 152, 180), TS_RGB(246, 250, 252), TS_RGB(192, 218, 232), TS_RGB(240, 250, 252),
+     FISH_SHAPE_SLIM, FISH_PAT_CAPELIN, 0.06f, 0.48f},
+    /* 北极红点鲑 2 条：深橄榄背 + 稀疏橙红点 + 橙红鳍/淡桃腹；中下层 */
+    {44, 17, 32.0f, TS_RGB(58, 88, 84), TS_RGB(250, 204, 172), TS_RGB(240, 118, 56), TS_RGB(250, 112, 48),
+     FISH_SHAPE_SLIM, FISH_PAT_CHAR, 0.25f, 0.85f},
+    {38, 15, 34.0f, TS_RGB(52, 82, 80), TS_RGB(248, 196, 158), TS_RGB(238, 110, 50), TS_RGB(248, 96, 40),
+     FISH_SHAPE_SLIM, FISH_PAT_CHAR, 0.20f, 0.80f},
+    /* 圆鳍鱼 1 条：蓝灰圆胖身 + 深色云斑 + 浅腹；贴底慢游 */
+    {36, 26, 15.0f, TS_RGB(88, 118, 150), TS_RGB(204, 222, 236), TS_RGB(132, 158, 184), TS_RGB(48, 64, 92),
+     FISH_SHAPE_OVAL, FISH_PAT_LUMP, 0.62f, 0.96f},
+    /* 格陵兰鲽 1 条：炭灰扁平身 + 浅灰云斑 + 深色鳍；贴底滑行 */
+    {46, 18, 13.0f, TS_RGB(92, 86, 82), TS_RGB(198, 200, 202), TS_RGB(72, 70, 72), TS_RGB(150, 148, 142),
+     FISH_SHAPE_OVAL, FISH_PAT_FLAT, 0.72f, 0.98f},
     /* 水母 2 只：半透明冷白伞盖 + 淡粉边 */
     {26, 38, 13.0f, TS_RGB(200, 238, 250), TS_RGB(246, 200, 232), TS_RGB(186, 222, 244), 0xFFFF,
-     FISH_SHAPE_JELLY, FISH_PAT_JELLY},
+     FISH_SHAPE_JELLY, FISH_PAT_JELLY, 0.0f, 0.0f},
     {22, 32, 11.0f, TS_RGB(206, 240, 250), TS_RGB(242, 206, 232), TS_RGB(190, 224, 244), 0xFFFF,
-     FISH_SHAPE_JELLY, FISH_PAT_JELLY},
+     FISH_SHAPE_JELLY, FISH_PAT_JELLY, 0.0f, 0.0f},
 };
 
 static void arctic_build_bg(int lvl)
@@ -132,8 +150,8 @@ const theme_desc_t k_theme_arctic = {
     .n_bubbles = 6,
     .n_plants = N_ALGAE,
     /* 中央水体，避开上部冰架、两侧冰墙与底部雪石 */
-    .fish_xmin = 104.0f,
-    .fish_xmax = 236.0f,
-    .fish_ymin = 112.0f,
-    .fish_ymax = 266.0f,
+    .fish_xmin = 98.0f,
+    .fish_xmax = 242.0f,
+    .fish_ymin = 106.0f,
+    .fish_ymax = 276.0f,
 };

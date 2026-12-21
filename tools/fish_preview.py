@@ -119,6 +119,16 @@ def koi_body_color(f, u, v):
         if v < -0.45: c = dim(c, 200)
         du, dv = (u + 0.15) / 0.30, (v + 0.10) / 0.45
         if v < 0.25 and du * du + dv * dv < 1.0: c = f.patch
+    elif f.pat == 'bekko':
+        c = f.belly if v > 0.46 else f.body
+        d1, e1 = (u + 0.48) / 0.30, (v - 0.02) / 0.55
+        d2, e2 = (u - 0.02) / 0.24, (v + 0.10) / 0.46
+        d3, e3 = (u - 0.28) / 0.22, (v - 0.22) / 0.38
+        if v < 0.40 and (d1 * d1 + e1 * e1 < 1 or d2 * d2 + e2 * e2 < 1 or d3 * d3 + e3 * e3 < 1):
+            c = f.patch
+            if v < -0.35: c = dim(c, 232)
+        elif v < -0.42:
+            c = dim(c, 225)
     elif f.pat == 'tancho':
         c = f.belly if v > 0.45 else f.body
         du, dv = (u - 0.48) / 0.28, (v + 0.58) / 0.38
@@ -154,6 +164,29 @@ def oval_body_color(f, u, v):
         c = f.belly if v > 0.46 else f.body
         if v < -0.40: c = dim(f.body, 215)
         if abs(v - 0.02) < 0.15 and u > -0.35: c = f.patch
+    elif f.pat == 'lion':
+        c = f.belly if v > 0.40 else f.body
+        if v < -0.46: c = dim(f.body, 210)
+        su = (u + 1.0) * 2.6
+        fr = su - math.floor(su)
+        if v < 0.36 and fr < 0.34:
+            c = f.patch if (0.12 < fr < 0.24) else f.fin
+    elif f.pat == 'lump':
+        c = f.belly if v > 0.48 else (dim(f.belly, 228) if v > 0.30 else f.body)
+        if v < -0.46: c = dim(f.body, 200)
+        hx = int((u + 1.2) * 5.0); hy = int((v + 1.2) * 4.0)
+        h = ((hx + 2) * 73856093 ^ (hy + 9) * 19349663) & 0xFFFFFFFF
+        h = (h ^ (h >> 13)) & 0xFFFFFFFF; h = (h * 1274126177) & 0xFFFFFFFF; h ^= h >> 16
+        if v < 0.42 and (h & 3) == 0: c = f.patch
+    elif f.pat == 'flat':
+        c = f.body
+        if v < -0.50: c = dim(f.body, 185)
+        elif v > 0.58: c = f.belly
+        hx = int((u + 1.2) * 6.0); hy = int((v + 1.2) * 3.0)
+        h = ((hx + 7) * 73856093 ^ (hy + 1) * 19349663) & 0xFFFFFFFF
+        h = (h ^ (h >> 13)) & 0xFFFFFFFF; h = (h * 1274126177) & 0xFFFFFFFF; h ^= h >> 16
+        if v < 0.52 and (h & 3) == 0: c = f.patch
+        elif v < -0.05 and (h & 7) == 1: c = dim(f.body, 200)
     else:
         c = f.belly if v > 0.36 else f.body
     return c
@@ -170,18 +203,60 @@ def slim_body_color(f, u, v):
         h = (h ^ (h >> 13)) & 0xFFFFFFFF; h = (h * 1274126177) & 0xFFFFFFFF; h ^= h >> 16
         if v < 0.25 and (h & 7) == 0: c = f.patch
     elif f.pat == 'char':
-        c = f.belly if v > 0.30 else f.body
-        if v < -0.42: c = dim(f.body, 205)
-        hx = int((u + 1.2) * 9.0); hy = int((v + 1.2) * 6.0)
+        c = f.belly if v > 0.38 else f.body
+        if 0.18 < v <= 0.38: c = dim(f.belly, 224)
+        if v < -0.40: c = dim(f.body, 185)
+        hx = int((u + 1.2) * 11.0); hy = int((v + 1.2) * 8.0)
         h = ((hx + 3) * 73856093 ^ hy * 19349663) & 0xFFFFFFFF
         h = (h ^ (h >> 13)) & 0xFFFFFFFF; h = (h * 1274126177) & 0xFFFFFFFF; h ^= h >> 16
-        if v < 0.20 and (h & 3) == 0: c = f.patch
+        if v < 0.24 and (h & 7) == 0: c = f.patch
+        elif v < 0.10 and (h & 31) == 5: c = dim(f.belly, 232)
+    elif f.pat == 'capelin':
+        c = f.belly if v > 0.34 else f.body
+        if v < -0.40: c = dim(f.body, 190)
+        if -0.12 < v < 0.26:
+            hx = int((u + 1.2) * 13.0)
+            hh = (hx * 73856093 ^ 7 * 19349663) & 0xFFFFFFFF
+            hh = (hh ^ (hh >> 13)) & 0xFFFFFFFF; hh = (hh * 1274126177) & 0xFFFFFFFF; hh ^= hh >> 16
+            c = f.belly if (hh & 3) == 0 else f.patch
+    elif f.pat == 'barracuda':
+        c = f.belly if v > 0.34 else f.body
+        if v < -0.42: c = dim(f.body, 185)
+        elif -0.10 < v <= 0.34: c = f.patch
+        if v < 0.22 and -0.62 < u < 0.46:
+            bar = (u + 0.62) * 4.2
+            if bar - math.floor(bar) < 0.24:
+                c = dim(c, 205) if v > 0.12 else dim(f.body, 170)
     elif f.pat == 'medaka':
         c = f.belly if v > 0.22 else f.body
         if v < -0.40: c = dim(f.body, 210)
         if abs(v - 0.12) < 0.10: c = f.patch
     else:
         c = f.belly if v > 0.34 else f.body
+    return c
+
+
+def spindle_body_color(f, u, v, e):
+    c = f.body
+    if f.pat == 'barb':
+        c = f.belly if v > 0.32 else f.body
+        if v < -0.42: c = dim(f.body, 205)
+        if v < 0.34:
+            for bu in (-0.62, -0.26, 0.10, 0.44):
+                if abs(u - bu) < 0.085:
+                    c = f.patch; break
+        if e > 0.86: c = dim(c, 200)
+    elif f.pat == 'neon':
+        c = f.body
+        if v < -0.44: c = dim(f.body, 190)
+        elif -0.34 < v < 0.10: c = f.fin
+        elif v >= 0.10: c = f.patch if u > -0.05 else f.belly
+        if e > 0.86: c = dim(c, 200)
+    else:
+        c = f.body
+        if v < -0.28: c = dim(f.body, 176)
+        elif v > 0.30: c = f.belly
+        if e > 0.80: c = dim(f.body, 140)
     return c
 
 
@@ -220,17 +295,14 @@ def make_sprite(shape, pat, w, h, body, belly, fin, patch):
     elif shape == 'spindle':
         cx, cy, a, b = w * 0.56, h * 0.5, w * 0.31, h * 0.36
         tx0 = cx - a * 0.72
-        c_back, c_line = dim(body, 176), dim(body, 140)
         for y in range(h):
             for x in range(w):
                 dx, dy = x - cx, y - cy
-                e = dx * dx / (a * a) + dy * dy / (b * b)
+                u, v = dx / a, dy / b
+                e = u * u + v * v
                 c = 0
                 if e <= 1.0:
-                    c = body
-                    if dy < -b * 0.28: c = c_back
-                    elif dy > b * 0.30: c = belly
-                    if e > 0.80: c = c_line
+                    c = spindle_body_color(f, u, v, e)
                 elif x <= int(tx0):
                     t = (tx0 - x) / (tx0 if tx0 > 0.5 else 0.5)
                     half = (0.07 + 0.36 * t) * h
@@ -293,8 +365,11 @@ def make_sprite(shape, pat, w, h, body, belly, fin, patch):
         add_fin(f, cx, cy, a, b, -0.55, -0.18, h * 0.12, fin, dim(fin, 205), False)
         add_pectoral(f, cx + a * 0.12, cy + b * 0.40, a * 0.13, b * 0.34, 0.35, dim(fin, 236), dim(fin, 196))
         ex, ey = int(cx + a * 0.60), int(cy - b * 0.14)
-        f.spr[ey][ex] = 0xFFFF; f.spr[ey][ex + 1] = 0xF7BE
-        f.spr[ey + 1][ex] = 0x10A2; f.spr[ey + 1][ex + 1] = 0x10A2
+        if h <= 10:
+            f.spr[ey][ex] = 0xF7BE; f.spr[ey][ex + 1] = 0x10A2; f.spr[ey + 1][ex] = 0x10A2
+        else:
+            f.spr[ey][ex] = 0xFFFF; f.spr[ey][ex + 1] = 0xF7BE
+            f.spr[ey + 1][ex] = 0x10A2; f.spr[ey + 1][ex + 1] = 0x10A2
         f.cx, f.cy = w * 0.57, h * 0.5
     elif shape == 'jelly':
         # 只有伞盖 + 连续扇贝形伞缘；触须由 draw_jelly 实时画（锚在伞缘上）
@@ -487,15 +562,25 @@ SPECS = [
     ('chinese 丹顶(锦鲤)', 'koi', 'tancho', 50, 20, 0xFFFF, 0xF7BE, 0xFB8E, 0xF800),
     ('caribbean 小丑(圆身)', 'oval', 'clown', 32, 18, ts_rgb(255, 122, 16), ts_rgb(255, 170, 70), ts_rgb(255, 150, 40), 0xFFFF),
     ('caribbean 蓝吊(圆身)', 'oval', 'tang', 38, 20, ts_rgb(20, 92, 220), ts_rgb(90, 160, 245), ts_rgb(255, 220, 50), ts_rgb(10, 20, 60)),
-    ('arctic 红点鲑(细长)', 'slim', 'char', 40, 15, ts_rgb(84, 104, 94), ts_rgb(244, 206, 182), ts_rgb(232, 112, 62), ts_rgb(236, 92, 52)),
+    ('arctic 红点鲑(细长)', 'slim', 'char', 44, 17, ts_rgb(58, 88, 84), ts_rgb(250, 204, 172), ts_rgb(240, 118, 56), ts_rgb(250, 112, 48)),
     ('arctic 水母', 'jelly', 'jelly', 26, 38, ts_rgb(200, 238, 250), ts_rgb(246, 200, 232), ts_rgb(186, 222, 244), 0xFFFF),
+    ('arctic 北极鳕', 'slim', 'speckle', 48, 17, ts_rgb(148, 136, 110), ts_rgb(234, 228, 210), ts_rgb(120, 110, 88), ts_rgb(86, 76, 56)),
+    ('arctic 毛鳞鱼', 'slim', 'capelin', 24, 9, ts_rgb(96, 140, 170), ts_rgb(240, 247, 250), ts_rgb(186, 214, 228), ts_rgb(232, 244, 250)),
+    ('arctic 圆鳍鱼', 'oval', 'lump', 36, 26, ts_rgb(88, 118, 150), ts_rgb(204, 222, 236), ts_rgb(132, 158, 184), ts_rgb(48, 64, 92)),
+    ('arctic 格陵兰鲽', 'oval', 'flat', 46, 18, ts_rgb(92, 86, 82), ts_rgb(198, 200, 202), ts_rgb(72, 70, 72), ts_rgb(150, 148, 142)),
+    ('tropical 虎皮鱼', 'spindle', 'barb', 28, 15, ts_rgb(250, 214, 78), ts_rgb(255, 240, 190), ts_rgb(244, 136, 66), ts_rgb(30, 28, 34)),
+    ('tropical 霓虹脂鲤', 'spindle', 'neon', 34, 18, ts_rgb(28, 96, 200), ts_rgb(236, 244, 250), ts_rgb(110, 228, 250), ts_rgb(250, 72, 58)),
+    ('japanese 别甲(锦鲤)', 'koi', 'bekko', 46, 19, ts_rgb(246, 244, 236), ts_rgb(250, 248, 242), ts_rgb(244, 238, 228), ts_rgb(34, 34, 40)),
+    ('caribbean 狮子鱼', 'oval', 'lion', 38, 26, ts_rgb(246, 224, 206), ts_rgb(252, 242, 232), ts_rgb(214, 88, 60), ts_rgb(140, 48, 38)),
+    ('caribbean 梭鱼', 'slim', 'barracuda', 54, 14, ts_rgb(86, 112, 134), ts_rgb(238, 244, 248), ts_rgb(98, 118, 132), ts_rgb(214, 226, 234)),
 ]
 
 
 def sheet_sprites(out):
     Z = 6
     cell_w, cell_h = 380, 190
-    img = gradient_bg(cell_w * 2, cell_h * 4, (32, 84, 108), (10, 34, 52))
+    rows = (len(SPECS) + 1) // 2
+    img = gradient_bg(cell_w * 2, cell_h * rows, (32, 84, 108), (10, 34, 52))
     d = ImageDraw.Draw(img)
     for i, (name, shape, pat, w, h, body, belly, fin, patch) in enumerate(SPECS):
         f = make_sprite(shape, pat, w, h, body, belly, fin, patch)

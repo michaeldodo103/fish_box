@@ -302,13 +302,13 @@ static float chinese_bubble_floor(float x)
 
 static const fish_spec_t k_chinese_fish[] = {
     /* 红白锦鲤：白底红斑 */
-    {58, 23, 19.0f, 0xFFFF, 0xF7BE, 0xFB8E, 0xF9E2, FISH_SHAPE_KOI, FISH_PAT_KOHACU},
+    {58, 23, 19.0f, 0xFFFF, 0xF7BE, 0xFB8E, 0xF9E2, FISH_SHAPE_KOI, FISH_PAT_KOHACU, 0.0f, 0.0f},
     /* 丹顶：白底头顶一点红 */
-    {50, 20, 21.0f, 0xFFFF, 0xF7BE, 0xFB8E, 0xF800, FISH_SHAPE_KOI, FISH_PAT_TANCHO},
+    {50, 20, 21.0f, 0xFFFF, 0xF7BE, 0xFB8E, 0xF800, FISH_SHAPE_KOI, FISH_PAT_TANCHO, 0.0f, 0.0f},
     /* 黄金：金身 */
-    {54, 21, 18.0f, 0xFDE7, 0xFFE0, 0xFD40, 0xFFFF, FISH_SHAPE_KOI, FISH_PAT_GOLD},
+    {54, 21, 18.0f, 0xFDE7, 0xFFE0, 0xFD40, 0xFFFF, FISH_SHAPE_KOI, FISH_PAT_GOLD, 0.0f, 0.0f},
     /* 墨鲤：墨身白斑 */
-    {52, 20, 22.0f, 0x2146, 0x8410, 0x39E7, 0xEF7D, FISH_SHAPE_KOI, FISH_PAT_INK},
+    {52, 20, 22.0f, 0x2146, 0x8410, 0x39E7, 0xEF7D, FISH_SHAPE_KOI, FISH_PAT_INK, 0.0f, 0.0f},
 };
 
 const theme_desc_t k_theme_chinese = {

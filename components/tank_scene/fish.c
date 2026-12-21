@@ -33,13 +33,19 @@ static const shape_mot_t k_mot[] = {
     {0.0f, 0.00f, 0.00f, 0.00f, 0.30f, 99.0f, 99.0f, 99.0f, 99.00f},
 };
 
-/* 巡游目标点：圆内安全区 */
+/* 巡游目标点：圆内安全区；y_lo/y_hi 限定鱼的活动水层（占鱼区纵向 0..1） */
 static void fish_pick_target(fish_t *f)
 {
     float cx = (ts_fish_xmin + ts_fish_xmax) * 0.5f;
     float cy = (ts_fish_ymin + ts_fish_ymax) * 0.5f;
     float rx = (ts_fish_xmax - ts_fish_xmin) * 0.5f;
     float ry = (ts_fish_ymax - ts_fish_ymin) * 0.5f;
+    if (f->y_hi > f->y_lo) {
+        float y0 = ts_fish_ymin + (ts_fish_ymax - ts_fish_ymin) * f->y_lo;
+        float y1 = ts_fish_ymin + (ts_fish_ymax - ts_fish_ymin) * f->y_hi;
+        cy = (y0 + y1) * 0.5f;
+        ry = (y1 - y0) * 0.5f;
+    }
     for (int tries = 0; tries < 12; tries++) {
         float dx = ts_frand() * 2.0f - 1.0f;
         float dy = ts_frand() * 2.0f - 1.0f;
@@ -130,7 +136,62 @@ static void add_pectoral(fish_t *f, float ex, float ey, float rx, float ry, floa
     }
 }
 
-/* ---------- 纺锤形（热带鱼） ---------- */
+/* ---------- 纺锤形（热带鱼）：纯色 / 虎皮鱼 / 霓虹脂鲤 ---------- */
+static uint16_t spindle_body_color(const fish_t *f, float u, float v, float e)
+{
+    uint16_t c = f->body;
+    switch (f->pat) {
+    case FISH_PAT_BARB: {
+        /* 虎皮鱼：金黄底 + 4 条黑色竖带 */
+        c = (v > 0.32f) ? f->belly : f->body;
+        if (v < -0.42f) {
+            c = ts_dim565(f->body, 205);
+        }
+        if (v < 0.34f) {
+            static const float bu[4] = {-0.62f, -0.26f, 0.10f, 0.44f};
+            for (int i = 0; i < 4; i++) {
+                if (fabsf(u - bu[i]) < 0.085f) {
+                    c = f->patch;
+                    break;
+                }
+            }
+        }
+        if (e > 0.86f) {
+            c = ts_dim565(c, 200);
+        }
+        break;
+    }
+    case FISH_PAT_NEON: {
+        /* 霓虹脂鲤：蓝背 + 亮青侧带 + 后半腹红 / 前半腹白 */
+        c = f->body;
+        if (v < -0.44f) {
+            c = ts_dim565(f->body, 190);
+        } else if (v > -0.34f && v < 0.10f) {
+            c = f->fin; /* 亮青侧带 */
+        } else if (v >= 0.10f) {
+            c = (u > -0.05f) ? f->patch : f->belly;
+        }
+        if (e > 0.86f) {
+            c = ts_dim565(c, 200);
+        }
+        break;
+    }
+    case FISH_PAT_PLAIN:
+    default:
+        c = f->body;
+        if (v < -0.28f) {
+            c = ts_dim565(f->body, 176);
+        } else if (v > 0.30f) {
+            c = f->belly;
+        }
+        if (e > 0.80f) {
+            c = ts_dim565(f->body, 140);
+        }
+        break;
+    }
+    return c;
+}
+
 static void make_spindle_sprite(fish_t *f)
 {
     int w = f->w, h = f->h;
@@ -139,25 +200,17 @@ static void make_spindle_sprite(fish_t *f)
     float a = (float)w * 0.31f;
     float b = (float)h * 0.36f;
     float tx0 = cx - a * 0.72f;
-    uint16_t c_back = ts_dim565(f->body, 176);
-    uint16_t c_line = ts_dim565(f->body, 140);
 
     for (int y = 0; y < h; y++) {
         for (int x = 0; x < w; x++) {
             float dx = (float)x - cx;
             float dy = (float)y - cy;
-            float e = (dx * dx) / (a * a) + (dy * dy) / (b * b);
+            float u = dx / a;
+            float v = dy / b;
+            float e = u * u + v * v;
             uint16_t c = 0;
             if (e <= 1.0f) {
-                c = f->body;
-                if (dy < -b * 0.28f) {
-                    c = c_back;
-                } else if (dy > b * 0.30f) {
-                    c = f->belly;
-                }
-                if (e > 0.80f) {
-                    c = c_line;
-                }
+                c = spindle_body_color(f, u, v, e);
             } else if (x <= (int)tx0) {
                 float t = (tx0 - (float)x) / (tx0 > 0.5f ? tx0 : 0.5f);
                 float half = (0.07f + 0.36f * t) * (float)h;
@@ -208,6 +261,23 @@ static uint16_t koi_body_color(const fish_t *f, float u, float v)
         float dv = (v + 0.10f) / 0.45f;
         if (v < 0.25f && du * du + dv * dv < 1.0f) {
             c = f->patch;
+        }
+        break;
+    }
+    case FISH_PAT_BEKKO: {
+        /* 别甲：白底 + 偏背部的几块黑斑（避开头部与眼睛） */
+        c = (v > 0.46f) ? f->belly : f->body;
+        float d1 = (u + 0.48f) / 0.30f, e1 = (v - 0.02f) / 0.55f;
+        float d2 = (u - 0.02f) / 0.24f, e2 = (v + 0.10f) / 0.46f;
+        float d3 = (u - 0.28f) / 0.22f, e3 = (v - 0.22f) / 0.38f;
+        if (v < 0.40f && (d1 * d1 + e1 * e1 < 1.0f || d2 * d2 + e2 * e2 < 1.0f ||
+                          d3 * d3 + e3 * e3 < 1.0f)) {
+            c = f->patch;
+            if (v < -0.35f) {
+                c = ts_dim565(c, 232);
+            }
+        } else if (v < -0.42f) {
+            c = ts_dim565(c, 225);
         }
         break;
     }
@@ -342,6 +412,50 @@ static uint16_t oval_body_color(const fish_t *f, float u, float v)
         }
         break;
     }
+    case FISH_PAT_LION: {
+        /* 狮子鱼：奶白底 + 锈红/暗红竖带 */
+        c = (v > 0.40f) ? f->belly : f->body;
+        if (v < -0.46f) {
+            c = ts_dim565(f->body, 210);
+        }
+        float su = (u + 1.0f) * 2.6f;
+        float fr = su - floorf(su);
+        if (v < 0.36f && fr < 0.34f) {
+            c = (fr > 0.12f && fr < 0.24f) ? f->patch : f->fin;
+        }
+        break;
+    }
+    case FISH_PAT_LUMP: {
+        /* 圆鳍鱼：蓝灰圆身 + 深色云斑 + 浅腹 */
+        c = (v > 0.48f) ? f->belly : ((v > 0.30f) ? ts_dim565(f->belly, 228) : f->body);
+        if (v < -0.46f) {
+            c = ts_dim565(f->body, 200);
+        }
+        int hx = (int)((u + 1.2f) * 5.0f);
+        int hy = (int)((v + 1.2f) * 4.0f);
+        if (v < 0.42f && (ts_hash2(hx + 2, hy + 9) & 3u) == 0u) {
+            c = f->patch;
+        }
+        break;
+    }
+    case FISH_PAT_FLAT: {
+        /* 格陵兰鲽：炭灰扁平身 + 浅灰云斑 + 浅腹 */
+        c = f->body;
+        if (v < -0.50f) {
+            c = ts_dim565(f->body, 185);
+        } else if (v > 0.58f) {
+            c = f->belly;
+        }
+        int hx = (int)((u + 1.2f) * 6.0f);
+        int hy = (int)((v + 1.2f) * 3.0f);
+        uint32_t hh = ts_hash2(hx + 7, hy + 1);
+        if (v < 0.52f && (hh & 3u) == 0u) {
+            c = f->patch;
+        } else if (v < -0.05f && (hh & 7u) == 1u) {
+            c = ts_dim565(f->body, 200);
+        }
+        break;
+    }
     default:
         c = (v > 0.36f) ? f->belly : f->body;
         break;
@@ -419,14 +533,48 @@ static uint16_t slim_body_color(const fish_t *f, float u, float v)
         break;
     }
     case FISH_PAT_CHAR: {
-        c = (v > 0.30f) ? f->belly : f->body;
-        if (v < -0.42f) {
-            c = ts_dim565(f->body, 205);
+        c = (v > 0.38f) ? f->belly : f->body;
+        if (v > 0.18f && v <= 0.38f) {
+            c = ts_dim565(f->belly, 224); /* 侧腹淡桃色过渡 */
         }
-        int hx = (int)((u + 1.2f) * 9.0f);
-        int hy = (int)((v + 1.2f) * 6.0f);
-        if (v < 0.20f && (ts_hash2(hx + 3, hy) & 3u) == 0u) {
-            c = f->patch; /* 橙红点 */
+        if (v < -0.40f) {
+            c = ts_dim565(f->body, 185);
+        }
+        int hx = (int)((u + 1.2f) * 11.0f);
+        int hy = (int)((v + 1.2f) * 8.0f);
+        uint32_t hh = ts_hash2(hx + 3, hy);
+        if (v < 0.24f && (hh & 7u) == 0u) {
+            c = f->patch; /* 稀疏橙红点 */
+        } else if (v < 0.10f && (hh & 31u) == 5u) {
+            c = ts_dim565(f->belly, 232); /* 淡色小斑 */
+        }
+        break;
+    }
+    case FISH_PAT_CAPELIN: {
+        /* 毛鳞鱼：蓝绿背 + 亮银侧带（随列微闪）+ 白腹 */
+        c = (v > 0.34f) ? f->belly : f->body;
+        if (v < -0.40f) {
+            c = ts_dim565(f->body, 190);
+        }
+        if (v > -0.12f && v < 0.26f) {
+            int hx = (int)((u + 1.2f) * 13.0f);
+            c = ((ts_hash2(hx, 7) & 3u) == 0u) ? f->belly : f->patch;
+        }
+        break;
+    }
+    case FISH_PAT_BARRACUDA: {
+        /* 梭鱼：青灰背 + 银侧 + 白腹 + 暗色横带 */
+        c = (v > 0.34f) ? f->belly : f->body;
+        if (v < -0.42f) {
+            c = ts_dim565(f->body, 185);
+        } else if (v > -0.10f && v <= 0.34f) {
+            c = f->patch; /* 银色侧腹 */
+        }
+        if (v < 0.22f && u > -0.62f && u < 0.46f) {
+            float bar = (u + 0.62f) * 4.2f;
+            if (bar - floorf(bar) < 0.24f) {
+                c = (v > 0.12f) ? ts_dim565(c, 205) : ts_dim565(f->body, 170);
+            }
         }
         break;
     }
@@ -488,7 +636,16 @@ static void make_slim_sprite(fish_t *f)
 
     int ex = (int)(cx + a * 0.60f);
     int ey = (int)(cy - b * 0.14f);
-    if (ex >= 1 && ex + 2 < w && ey >= 0 && ey + 1 < h) {
+    if (h <= 10) {
+        /* 小鱼：1px 亮眼 + 1px 瞳，避免 2x2 占掉半个头 */
+        if (ex >= 1 && ex + 1 < w && ey >= 0 && ey < h) {
+            f->spr_r[(size_t)ey * w + ex] = 0xF7BE;
+            f->spr_r[(size_t)ey * w + ex + 1] = 0x10A2;
+            if (ey + 1 < h) {
+                f->spr_r[(size_t)(ey + 1) * w + ex] = 0x10A2;
+            }
+        }
+    } else if (ex >= 1 && ex + 2 < w && ey >= 0 && ey + 1 < h) {
         f->spr_r[(size_t)ey * w + ex] = 0xFFFF;
         f->spr_r[(size_t)ey * w + ex + 1] = 0xF7BE;
         f->spr_r[(size_t)(ey + 1) * w + ex] = 0x10A2;
@@ -602,6 +759,8 @@ void fish_init(fish_t *f, const fish_spec_t *sp, int idx)
     f->patch = sp->patch;
     f->shape = sp->shape;
     f->pat = sp->pat;
+    f->y_lo = sp->y_lo;
+    f->y_hi = (sp->y_hi > sp->y_lo) ? sp->y_hi : sp->y_lo;
     f->x = 100.0f + ts_frand() * 160.0f;
     f->y = 80.0f + ts_frand() * 150.0f;
     f->vx = ts_frand() * 20.0f - 10.0f;
