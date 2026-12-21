@@ -63,8 +63,12 @@ typedef struct theme_desc {
     int n_fish;
     int n_bubbles;
     int n_plants;
-    /* 鱼巡游中心点安全区（水墨底图要把鱼限制在水面/水域内，避免游到远山上） */
+    /* 鱼巡游 bbox（水层比例基准；多边形缺省时也作为矩形水域） */
     float fish_xmin, fish_xmax, fish_ymin, fish_ymax;
+    /* 鱼巡游水域多边形：x,y 交替的屏幕像素顶点；NULL 用 bbox 矩形。
+     * 两种情况都再被圆形屏可见区裁剪（tank_scene.c ts_zone_ok） */
+    const float *fish_zone;
+    int fish_zone_n;
 } theme_desc_t;
 
 extern const theme_desc_t k_theme_tropical;

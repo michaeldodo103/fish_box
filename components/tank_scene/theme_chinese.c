@@ -302,13 +302,19 @@ static float chinese_bubble_floor(float x)
 
 static const fish_spec_t k_chinese_fish[] = {
     /* 红白锦鲤：白底红斑 */
-    {58, 23, 19.0f, 0xFFFF, 0xF7BE, 0xFB8E, 0xF9E2, FISH_SHAPE_KOI, FISH_PAT_KOHACU, 0.0f, 0.0f},
+    {54, 22, 19.0f, 0xFFFF, 0xF7BE, 0xFB8E, 0xF9E2, FISH_SHAPE_KOI, FISH_PAT_KOHACU, 0.0f, 0.0f},
     /* 丹顶：白底头顶一点红 */
-    {50, 20, 21.0f, 0xFFFF, 0xF7BE, 0xFB8E, 0xF800, FISH_SHAPE_KOI, FISH_PAT_TANCHO, 0.0f, 0.0f},
+    {48, 19, 21.0f, 0xFFFF, 0xF7BE, 0xFB8E, 0xF800, FISH_SHAPE_KOI, FISH_PAT_TANCHO, 0.0f, 0.0f},
     /* 黄金：金身 */
-    {54, 21, 18.0f, 0xFDE7, 0xFFE0, 0xFD40, 0xFFFF, FISH_SHAPE_KOI, FISH_PAT_GOLD, 0.0f, 0.0f},
+    {52, 20, 18.0f, 0xFDE7, 0xFFE0, 0xFD40, 0xFFFF, FISH_SHAPE_KOI, FISH_PAT_GOLD, 0.0f, 0.0f},
     /* 墨鲤：墨身白斑 */
-    {52, 20, 22.0f, 0x2146, 0x8410, 0x39E7, 0xEF7D, FISH_SHAPE_KOI, FISH_PAT_INK, 0.0f, 0.0f},
+    {50, 19, 22.0f, 0x2146, 0x8410, 0x39E7, 0xEF7D, FISH_SHAPE_KOI, FISH_PAT_INK, 0.0f, 0.0f},
+};
+
+/* 鱼巡游水域：底图下半的池面（上为远山雾气，两侧为桥/山石，底为荷叶） */
+static const float k_chinese_zone[] = {
+    140, 212, 222, 212, 244, 228, 252, 246, 248, 266, 236, 288,
+    214, 300, 150, 300, 118, 290, 102, 270, 94, 250, 108, 232, 124, 220,
 };
 
 const theme_desc_t k_theme_chinese = {
@@ -323,9 +329,11 @@ const theme_desc_t k_theme_chinese = {
     .n_fish = (int)(sizeof(k_chinese_fish) / sizeof(k_chinese_fish[0])),
     .n_bubbles = 6,
     .n_plants = N_BAMBOO + N_LOTUS,
-    /* 鱼只在中下部水域活动（底图上半是远山与雾） */
-    .fish_xmin = 100.0f,
-    .fish_xmax = 262.0f,
-    .fish_ymin = 200.0f,
-    .fish_ymax = 266.0f,
+    /* 水池多边形铺满整个池面，鱼群均匀分布 + 互相让位，不再挤在池心 */
+    .fish_xmin = 90.0f,
+    .fish_xmax = 254.0f,
+    .fish_ymin = 210.0f,
+    .fish_ymax = 302.0f,
+    .fish_zone = k_chinese_zone,
+    .fish_zone_n = (int)(sizeof(k_chinese_zone) / sizeof(k_chinese_zone[0]) / 2),
 };

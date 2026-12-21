@@ -187,8 +187,11 @@ const theme_desc_t k_theme_tropical = {
     .n_fish = (int)(sizeof(k_tropical_fish) / sizeof(k_tropical_fish[0])),
     .n_bubbles = 14,
     .n_plants = N_WEEDS,
-    .fish_xmin = 46.0f,
-    .fish_xmax = 314.0f,
-    .fish_ymin = 44.0f,
-    .fish_ymax = 268.0f,
+    /* 整片水体（圆形屏可见区，ts_zone_ok 再按圆裁剪），底部避开沙床；无多边形 */
+    .fish_xmin = 28.0f,
+    .fish_xmax = 332.0f,
+    .fish_ymin = 28.0f,
+    .fish_ymax = 290.0f,
+    .fish_zone = NULL,
+    .fish_zone_n = 0,
 };

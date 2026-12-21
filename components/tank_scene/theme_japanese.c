@@ -5,7 +5,8 @@
 #include "tank_theme.h"
 
 /* 日式主题（theme 3）：素材底图 jp_bg（枯山水石组 + 石灯笼 + 樱枝 + 苔地）
- * 动态：左侧竹 2 根、飘落樱花瓣 12 片、气泡 4、锦鲤 2 条 + 青鳉 4 条；夜晚石灯笼暖光 */
+ * 动态：左侧竹 2 根、飘落樱花瓣 12 片、气泡 4；鱼只放进左下角庭院水池：
+ * 红白/黄金锦鲤 2 条 + 青鳉 4 条（群游）；上方空白庭园留白，夜晚石灯笼暖光 */
 
 static const char *TAG = "theme_japanese";
 
@@ -135,25 +136,28 @@ static float japanese_bubble_floor(float x)
 }
 
 static const fish_spec_t k_japanese_fish[] = {
-    /* 红白锦鲤（慢游）；中下层 */
-    {48, 20, 16.0f, 0xFFFF, TS_RGB(232, 232, 224), TS_RGB(250, 150, 110), TS_RGB(232, 34, 34),
-     FISH_SHAPE_KOI, FISH_PAT_KOHACU, 0.30f, 0.95f},
+    /* 红白锦鲤（慢游，池中下层） */
+    {38, 16, 16.0f, 0xFFFF, TS_RGB(232, 232, 224), TS_RGB(250, 150, 110), TS_RGB(232, 34, 34),
+     FISH_SHAPE_KOI, FISH_PAT_KOHACU, 0.15f, 0.90f},
     /* 黄金锦鲤 */
-    {44, 19, 15.0f, TS_RGB(255, 202, 44), TS_RGB(255, 236, 142), TS_RGB(255, 168, 40), 0xFFFF,
-     FISH_SHAPE_KOI, FISH_PAT_GOLD, 0.30f, 0.95f},
-    /* 别甲锦鲤：白底黑斑 */
-    {46, 19, 15.0f, TS_RGB(246, 244, 236), TS_RGB(250, 248, 242), TS_RGB(244, 238, 228), TS_RGB(34, 34, 40),
-     FISH_SHAPE_KOI, FISH_PAT_BEKKO, 0.30f, 0.95f},
-    /* 青鳉 2 条：青背银腹细长小鱼；中上层 */
-    {24, 10, 30.0f, TS_RGB(74, 128, 140), TS_RGB(232, 238, 232), TS_RGB(176, 208, 208), TS_RGB(214, 226, 214),
-     FISH_SHAPE_SLIM, FISH_PAT_MEDAKA, 0.12f, 0.80f},
-    {23, 10, 32.0f, TS_RGB(74, 128, 140), TS_RGB(232, 238, 232), TS_RGB(176, 208, 208), TS_RGB(214, 226, 214),
-     FISH_SHAPE_SLIM, FISH_PAT_MEDAKA, 0.12f, 0.80f},
+    {36, 15, 15.0f, TS_RGB(255, 202, 44), TS_RGB(255, 236, 142), TS_RGB(255, 168, 40), 0xFFFF,
+     FISH_SHAPE_KOI, FISH_PAT_GOLD, 0.15f, 0.90f},
+    /* 青鳉 2 条：青背银腹细长小鱼；近水面群游 */
+    {21, 9, 28.0f, TS_RGB(74, 128, 140), TS_RGB(232, 238, 232), TS_RGB(176, 208, 208), TS_RGB(214, 226, 214),
+     FISH_SHAPE_SLIM, FISH_PAT_MEDAKA, 0.10f, 0.82f},
+    {20, 8, 30.0f, TS_RGB(74, 128, 140), TS_RGB(232, 238, 232), TS_RGB(176, 208, 208), TS_RGB(214, 226, 214),
+     FISH_SHAPE_SLIM, FISH_PAT_MEDAKA, 0.10f, 0.82f},
     /* 黄金青鳉 2 条：金橙背 + 浅金侧带 */
-    {25, 10, 28.0f, TS_RGB(244, 188, 104), TS_RGB(255, 232, 178), TS_RGB(250, 204, 122), TS_RGB(255, 222, 150),
-     FISH_SHAPE_SLIM, FISH_PAT_MEDAKA, 0.12f, 0.80f},
-    {22, 9, 34.0f, TS_RGB(246, 194, 110), TS_RGB(255, 234, 184), TS_RGB(250, 206, 126), TS_RGB(255, 224, 154),
-     FISH_SHAPE_SLIM, FISH_PAT_MEDAKA, 0.12f, 0.80f},
+    {21, 9, 27.0f, TS_RGB(244, 188, 104), TS_RGB(255, 232, 178), TS_RGB(250, 204, 122), TS_RGB(255, 222, 150),
+     FISH_SHAPE_SLIM, FISH_PAT_MEDAKA, 0.10f, 0.82f},
+    {19, 8, 32.0f, TS_RGB(246, 194, 110), TS_RGB(255, 234, 184), TS_RGB(250, 206, 126), TS_RGB(255, 224, 154),
+     FISH_SHAPE_SLIM, FISH_PAT_MEDAKA, 0.10f, 0.82f},
+};
+
+/* 鱼巡游水域：庭院左下角水池（x≈94..200, y≈270..308），其余为枯山水与空白留白 */
+static const float k_japanese_zone[] = {
+    100, 274, 150, 270, 190, 276, 200, 288, 198, 300,
+    188, 308, 150, 309, 112, 307, 98, 298, 94, 286,
 };
 
 static void japanese_build_bg(int lvl)
@@ -197,9 +201,11 @@ const theme_desc_t k_theme_japanese = {
     .n_fish = (int)(sizeof(k_japanese_fish) / sizeof(k_japanese_fish[0])),
     .n_bubbles = 4,
     .n_plants = N_BAMBOO + N_PETALS,
-    /* 中央开阔区，避开左侧石组、右侧石灯笼与底部枯山水 */
-    .fish_xmin = 102.0f,
-    .fish_xmax = 258.0f,
-    .fish_ymin = 150.0f,
-    .fish_ymax = 282.0f,
+    /* 鱼只进左下角水池，不再漂在画面中央的留白上 */
+    .fish_xmin = 90.0f,
+    .fish_xmax = 205.0f,
+    .fish_ymin = 268.0f,
+    .fish_ymax = 312.0f,
+    .fish_zone = k_japanese_zone,
+    .fish_zone_n = (int)(sizeof(k_japanese_zone) / sizeof(k_japanese_zone[0]) / 2),
 };

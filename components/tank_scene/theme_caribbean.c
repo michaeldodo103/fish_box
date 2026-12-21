@@ -86,20 +86,27 @@ static const fish_spec_t k_caribbean_fish[] = {
      FISH_SHAPE_OVAL, FISH_PAT_CLOWN, 0.50f, 0.95f},
     /* 蓝吊 ×2：宝蓝身 + 深色斑块 + 黄尾；中层 */
     {38, 20, 34.0f, TS_RGB(20, 92, 220), TS_RGB(90, 160, 245), TS_RGB(255, 220, 50), TS_RGB(10, 20, 60),
-     FISH_SHAPE_OVAL, FISH_PAT_BLUETANG, 0.15f, 0.70f},
+     FISH_SHAPE_OVAL, FISH_PAT_BLUETANG, 0.18f, 0.72f},
     {35, 19, 36.0f, TS_RGB(20, 92, 220), TS_RGB(90, 160, 245), TS_RGB(255, 220, 50), TS_RGB(10, 20, 60),
-     FISH_SHAPE_OVAL, FISH_PAT_BLUETANG, 0.15f, 0.70f},
+     FISH_SHAPE_OVAL, FISH_PAT_BLUETANG, 0.18f, 0.72f},
     /* 黄尾笛鲷 ×2：银身 + 黄侧线 + 黄尾；中上层 */
     {40, 17, 42.0f, TS_RGB(205, 215, 225), TS_RGB(245, 248, 250), TS_RGB(255, 215, 60), TS_RGB(255, 205, 50),
-     FISH_SHAPE_OVAL, FISH_PAT_SNAPPER, 0.10f, 0.65f},
+     FISH_SHAPE_OVAL, FISH_PAT_SNAPPER, 0.08f, 0.60f},
     {37, 16, 44.0f, TS_RGB(205, 215, 225), TS_RGB(245, 248, 250), TS_RGB(255, 215, 60), TS_RGB(255, 205, 50),
-     FISH_SHAPE_OVAL, FISH_PAT_SNAPPER, 0.10f, 0.65f},
+     FISH_SHAPE_OVAL, FISH_PAT_SNAPPER, 0.08f, 0.60f},
     /* 狮子鱼：奶白底 + 锈红/暗红竖带，慢游于珊瑚上方 */
     {38, 26, 18.0f, TS_RGB(246, 224, 206), TS_RGB(252, 242, 232), TS_RGB(214, 88, 60), TS_RGB(140, 48, 38),
-     FISH_SHAPE_OVAL, FISH_PAT_LION, 0.45f, 0.95f},
+     FISH_SHAPE_OVAL, FISH_PAT_LION, 0.42f, 0.95f},
     /* 梭鱼：青灰背 + 银侧 + 暗色横带，细长快游于上层 */
     {54, 14, 30.0f, TS_RGB(86, 112, 134), TS_RGB(238, 244, 248), TS_RGB(98, 118, 132), TS_RGB(214, 226, 234),
-     FISH_SHAPE_SLIM, FISH_PAT_BARRACUDA, 0.00f, 0.55f},
+     FISH_SHAPE_SLIM, FISH_PAT_BARRACUDA, 0.02f, 0.52f},
+};
+
+/* 鱼巡游水域：上部开阔水面全宽，向下在两片珊瑚礁之间收窄到沙床前 */
+static const float k_caribbean_zone[] = {
+    58, 58, 302, 58, 322, 92, 306, 126, 288, 152, 276, 186, 264, 218,
+    250, 246, 230, 266, 208, 280, 180, 285, 152, 280, 136, 262,
+    132, 238, 120, 210, 108, 178, 96, 150, 80, 120, 62, 90,
 };
 
 static bool s_warned;
@@ -144,9 +151,11 @@ const theme_desc_t k_theme_caribbean = {
     .n_fish = (int)(sizeof(k_caribbean_fish) / sizeof(k_caribbean_fish[0])),
     .n_bubbles = 10,
     .n_plants = N_CLUMPS,
-    /* 中央开阔水域，避开两侧珊瑚与底部沙床 */
-    .fish_xmin = 96.0f,
-    .fish_xmax = 262.0f,
-    .fish_ymin = 80.0f,
-    .fish_ymax = 235.0f,
+    /* 水域多边形：避开两侧珊瑚与底部沙床 */
+    .fish_xmin = 56.0f,
+    .fish_xmax = 324.0f,
+    .fish_ymin = 58.0f,
+    .fish_ymax = 286.0f,
+    .fish_zone = k_caribbean_zone,
+    .fish_zone_n = (int)(sizeof(k_caribbean_zone) / sizeof(k_caribbean_zone[0]) / 2),
 };

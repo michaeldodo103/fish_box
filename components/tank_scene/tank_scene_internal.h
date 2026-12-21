@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "bsp_lcd.h"
+#include "fish.h"
 
 /* tank_scene 内部共享：引擎与各主题/鱼形文件之间的小工具与状态 */
 
@@ -16,6 +17,14 @@ extern uint16_t *ts_bg;
 extern float ts_t;
 extern uint32_t ts_rng;
 extern float ts_fish_xmin, ts_fish_xmax, ts_fish_ymin, ts_fish_ymax;
+/* 当前主题鱼表（apply_theme 绑定，fish_init 逐个 ready）：鱼之间做目标避让/分离/群游 */
+extern fish_t *ts_roster;
+extern int ts_roster_n;
+
+/* 水域判定：主题多边形（或 bbox 矩形）∩ 圆形屏可见区；margin 为距屏边/边界的自身体型余量 */
+bool ts_zone_ok(float x, float y, float margin);
+/* 在整片水域内均匀取一个合法点（供自动投喂等） */
+bool ts_zone_sample(float margin, float *ox, float *oy);
 
 int ts_imin(int a, int b);
 int ts_imax(int a, int b);

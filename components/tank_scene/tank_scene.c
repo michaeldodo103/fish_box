@@ -32,6 +32,12 @@ uint16_t *ts_bg; /* 静态层：当前主题背景（PSRAM，360x360 RGB565） *
 float ts_t;      /* 模拟时间（秒） */
 uint32_t ts_rng = 0x9E3779B9u;
 float ts_fish_xmin = 46.0f, ts_fish_xmax = 314.0f, ts_fish_ymin = 44.0f, ts_fish_ymax = 268.0f;
+fish_t *ts_roster;
+int ts_roster_n;
+
+/* 当前主题的鱼水域多边形（apply_theme 时从 theme_desc 绑定） */
+static const float *s_zone;
+static int s_zone_n;
 
 typedef struct {
     int16_t x, y, w, h;
@@ -120,6 +126,55 @@ float ts_frand(void)
 int ts_irand(int n)
 {
     return (int)(ts_rnd32() % (uint32_t)n);
+}
+
+/* ---------- 鱼水域判定 ---------- */
+bool ts_zone_ok(float x, float y, float margin)
+{
+    float dx = x - (float)TS_W * 0.5f;
+    float dy = y - (float)TS_H * 0.5f;
+    float r = 172.0f - margin;
+    if (dx * dx + dy * dy > r * r) {
+        return false; /* 圆形屏可见区之外 */
+    }
+    if (s_zone && s_zone_n >= 3) {
+        int inside = 0;
+        int j = s_zone_n - 1;
+        for (int i = 0; i < s_zone_n; i++) {
+            float xi = s_zone[i * 2];
+            float yi = s_zone[i * 2 + 1];
+            float xj = s_zone[j * 2];
+            float yj = s_zone[j * 2 + 1];
+            if (((yi > y) != (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi)) {
+                inside = !inside;
+            }
+            j = i;
+        }
+        return inside != 0;
+    }
+    return x >= ts_fish_xmin + margin && x <= ts_fish_xmax - margin &&
+           y >= ts_fish_ymin + margin && y <= ts_fish_ymax - margin;
+}
+
+bool ts_zone_sample(float margin, float *ox, float *oy)
+{
+    float x0 = ts_fish_xmin + margin;
+    float x1 = ts_fish_xmax - margin;
+    float y0 = ts_fish_ymin + margin;
+    float y1 = ts_fish_ymax - margin;
+    if (x1 <= x0 || y1 <= y0) {
+        return false;
+    }
+    for (int i = 0; i < 24; i++) {
+        float x = x0 + ts_frand() * (x1 - x0);
+        float y = y0 + ts_frand() * (y1 - y0);
+        if (ts_zone_ok(x, y, margin)) {
+            *ox = x;
+            *oy = y;
+            return true;
+        }
+    }
+    return false;
 }
 
 uint16_t ts_rgb565i(int r, int g, int b)
@@ -478,6 +533,15 @@ int ts_feed(float x, float y, int n)
     if (y > ts_fish_ymax - 6.0f) {
         y = ts_fish_ymax - 6.0f;
     }
+    if (!ts_zone_ok(x, y, 6.0f)) {
+        /* 投喂点落在水域多边形之外（山石/珊瑚/画外）时拉回画面中心方向 */
+        float ccx = (ts_fish_xmin + ts_fish_xmax) * 0.5f;
+        float ccy = (ts_fish_ymin + ts_fish_ymax) * 0.5f;
+        for (int k = 0; k < 6 && !ts_zone_ok(x, y, 6.0f); k++) {
+            x += (ccx - x) * 0.35f;
+            y += (ccy - y) * 0.35f;
+        }
+    }
     int made = 0;
     for (int k = 0; k < n; k++) {
         int slot = -1;
@@ -505,6 +569,14 @@ int ts_feed(float x, float y, int n)
         if (py > ts_fish_ymax - 4.0f) {
             py = ts_fish_ymax - 4.0f;
         }
+        if (!ts_zone_ok(px, py, 3.0f)) {
+            px = x;
+            py = y;
+            if (!ts_zone_ok(px, py, 3.0f)) {
+                px = (ts_fish_xmin + ts_fish_xmax) * 0.5f;
+                py = (ts_fish_ymin + ts_fish_ymax) * 0.5f;
+            }
+        }
         f->alive = true;
         f->bx = px;
         f->x = px;
@@ -519,10 +591,12 @@ int ts_feed(float x, float y, int n)
 
 int ts_feed_auto(int n)
 {
-    float cx = (ts_fish_xmin + ts_fish_xmax) * 0.5f;
-    float cy = ts_fish_ymin + (ts_fish_ymax - ts_fish_ymin) * 0.28f;
-    cx += (ts_frand() - 0.5f) * 60.0f;
-    cy += (ts_frand() - 0.5f) * 20.0f;
+    float cx = 180.0f;
+    float cy = 160.0f;
+    if (!ts_zone_sample(16.0f, &cx, &cy)) {
+        cx = (ts_fish_xmin + ts_fish_xmax) * 0.5f;
+        cy = ts_fish_ymin + (ts_fish_ymax - ts_fish_ymin) * 0.28f;
+    }
     return ts_feed(cx, cy, n);
 }
 
@@ -683,6 +757,8 @@ static void apply_theme(int idx)
     if (s_theme->init) {
         s_theme->init();
     }
+    s_zone = s_theme->fish_zone;
+    s_zone_n = s_theme->fish_zone_n;
     if (s_theme->fish_xmax > s_theme->fish_xmin && s_theme->fish_ymax > s_theme->fish_ymin) {
         ts_fish_xmin = s_theme->fish_xmin;
         ts_fish_xmax = s_theme->fish_xmax;
@@ -698,10 +774,12 @@ static void apply_theme(int idx)
     if (nf > THEME_MAX_FISH) {
         nf = THEME_MAX_FISH;
     }
+    s_nfish = nf;
+    ts_roster = s_fish;
+    ts_roster_n = nf;
     for (int i = 0; i < nf; i++) {
         fish_init(&s_fish[i], &s_theme->fish[i], i);
     }
-    s_nfish = nf;
     int nb = s_theme->n_bubbles;
     if (nb < 0) {
         nb = 0;

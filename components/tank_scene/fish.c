@@ -33,31 +33,156 @@ static const shape_mot_t k_mot[] = {
     {0.0f, 0.00f, 0.00f, 0.00f, 0.30f, 99.0f, 99.0f, 99.0f, 99.00f},
 };
 
-/* 巡游目标点：圆内安全区；y_lo/y_hi 限定鱼的活动水层（占鱼区纵向 0..1） */
+/* ---------- 水域分布：体型余量 / 软半径 / 水层 / 目标点 ---------- */
+static float fish_margin(const fish_t *f)
+{
+    float m = (float)(f->w > f->h ? f->w : f->h);
+    return 0.32f * m * f->zk;
+}
+
+static float fish_radius(const fish_t *f)
+{
+    float m = (float)(f->w > f->h ? f->w : f->h);
+    return 0.38f * m * f->zk;
+}
+
+/* 同群鱼：群首与其跟班，或同一群首下的跟班 */
+static bool fish_same_school(const fish_t *a, const fish_t *b)
+{
+    if (a->school == 2 && b->school == 2 && a->leader == b->leader) {
+        return true;
+    }
+    if (a->school == 1 && b->school == 2 && b->leader == a->idx) {
+        return true;
+    }
+    if (b->school == 1 && a->school == 2 && a->leader == b->idx) {
+        return true;
+    }
+    return false;
+}
+
+/* 活动水层（像素）：y_lo/y_hi 占鱼区纵向比例；0/0 为整片水域 */
+static void fish_yband(const fish_t *f, float *y0, float *y1)
+{
+    float span = ts_fish_ymax - ts_fish_ymin;
+    if (f->y_hi > f->y_lo) {
+        *y0 = ts_fish_ymin + span * f->y_lo;
+        *y1 = ts_fish_ymin + span * f->y_hi;
+    } else {
+        *y0 = ts_fish_ymin;
+        *y1 = ts_fish_ymax;
+    }
+}
+
+/* 在本鱼活动水层内随机采样一个合法水域点 */
+static bool fish_sample_band(const fish_t *f, float margin, float *ox, float *oy)
+{
+    float y0, y1;
+    fish_yband(f, &y0, &y1);
+    float x0 = ts_fish_xmin + margin;
+    float x1 = ts_fish_xmax - margin;
+    float ya = y0 + margin;
+    float yb = y1 - margin;
+    if (x1 <= x0 || yb <= ya) {
+        return false;
+    }
+    for (int t = 0; t < 24; t++) {
+        float x = x0 + ts_frand() * (x1 - x0);
+        float y = ya + ts_frand() * (yb - ya);
+        if (ts_zone_ok(x, y, margin)) {
+            *ox = x;
+            *oy = y;
+            return true;
+        }
+    }
+    return false;
+}
+
+/* 巡游目标点：8 个候选里挑离其他鱼（当前位置 + 目的点）最远、且离当前点较远的空位。
+ * 只在“水域多边形 ∩ 自身水层”内采样，鱼群因此铺满整片水域而不是聚在画面中心。 */
 static void fish_pick_target(fish_t *f)
 {
-    float cx = (ts_fish_xmin + ts_fish_xmax) * 0.5f;
-    float cy = (ts_fish_ymin + ts_fish_ymax) * 0.5f;
-    float rx = (ts_fish_xmax - ts_fish_xmin) * 0.5f;
-    float ry = (ts_fish_ymax - ts_fish_ymin) * 0.5f;
-    if (f->y_hi > f->y_lo) {
-        float y0 = ts_fish_ymin + (ts_fish_ymax - ts_fish_ymin) * f->y_lo;
-        float y1 = ts_fish_ymin + (ts_fish_ymax - ts_fish_ymin) * f->y_hi;
-        cy = (y0 + y1) * 0.5f;
-        ry = (y1 - y0) * 0.5f;
-    }
-    for (int tries = 0; tries < 12; tries++) {
-        float dx = ts_frand() * 2.0f - 1.0f;
-        float dy = ts_frand() * 2.0f - 1.0f;
-        if (dx * dx + dy * dy > 1.0f) {
+    float margin = fish_margin(f);
+    float ri = fish_radius(f);
+    float best_sc = -1e9f;
+    float bx = (ts_fish_xmin + ts_fish_xmax) * 0.5f;
+    float by = (ts_fish_ymin + ts_fish_ymax) * 0.5f;
+    bool got = false;
+    for (int k = 0; k < 8; k++) {
+        float cx, cy;
+        if (!fish_sample_band(f, margin, &cx, &cy)) {
             continue;
         }
-        f->tx = cx + dx * rx;
-        f->ty = cy + dy * ry;
-        return;
+        float sc = 1e6f;
+        if (ts_roster) {
+            for (int i = 0; i < ts_roster_n; i++) {
+                const fish_t *o = &ts_roster[i];
+                if (!o->ready || o == f || (o->school == 2 && o->leader == f->idx)) {
+                    continue; /* 自己的跟班跟着走，不占目标位 */
+                }
+                if (f->school == 2 && fish_same_school(f, o)) {
+                    continue;
+                }
+                float ro = fish_radius(o);
+                float dx = cx - o->x;
+                float dy = cy - o->y;
+                float dv = sqrtf(dx * dx + dy * dy) - (ri + ro);
+                if (dv < sc) {
+                    sc = dv;
+                }
+                float ddx = cx - o->tx;
+                float ddy = cy - o->ty;
+                float dt = 0.85f * (sqrtf(ddx * ddx + ddy * ddy) - (ri + ro));
+                if (dt < sc) {
+                    sc = dt;
+                }
+            }
+        }
+        float sx = cx - f->x;
+        float sy = cy - f->y;
+        float ds = sqrtf(sx * sx + sy * sy);
+        if (ds > 90.0f) {
+            ds = 90.0f;
+        }
+        sc += 0.35f * ds; /* 尽量去远处，避免原地打转 */
+        if (!got || sc > best_sc) {
+            got = true;
+            best_sc = sc;
+            bx = cx;
+            by = cy;
+        }
     }
-    f->tx = cx;
-    f->ty = cy;
+    f->tx = bx;
+    f->ty = by;
+}
+
+/* 越界后就近挑一个水层内的安全目标（不再朝画面中心回收），让鱼沿边调头 */
+static void fish_inward_target(fish_t *f, float margin)
+{
+    float best_d = 1e9f;
+    float bx = 0.0f, by = 0.0f;
+    bool got = false;
+    for (int t = 0; t < 12; t++) {
+        float x, y;
+        if (!fish_sample_band(f, margin, &x, &y)) {
+            continue;
+        }
+        float dx = x - f->x;
+        float dy = y - f->y;
+        float d = sqrtf(dx * dx + dy * dy);
+        if (d > 12.0f && d < best_d) {
+            got = true;
+            best_d = d;
+            bx = x;
+            by = y;
+        }
+    }
+    if (got) {
+        f->tx = bx;
+        f->ty = by;
+    } else {
+        fish_pick_target(f);
+    }
 }
 
 /* ---------- 鳍：背鳍/臀鳍（沿椭圆体表外扩）与胸鳍（贴体小椭圆） ---------- */
@@ -759,12 +884,14 @@ void fish_init(fish_t *f, const fish_spec_t *sp, int idx)
     f->patch = sp->patch;
     f->shape = sp->shape;
     f->pat = sp->pat;
+    f->idx = (int8_t)idx;
+    f->leader = -1;
     f->y_lo = sp->y_lo;
     f->y_hi = (sp->y_hi > sp->y_lo) ? sp->y_hi : sp->y_lo;
-    f->x = 100.0f + ts_frand() * 160.0f;
-    f->y = 80.0f + ts_frand() * 150.0f;
-    f->vx = ts_frand() * 20.0f - 10.0f;
-    f->vy = 0.0f;
+    /* 深度分层：黄金分割错开每条鱼的基准远近，避免鱼多时全挤在同一平面 */
+    f->z_base = 0.78f + 0.30f * fmodf((float)idx * 0.618034f + 0.17f, 1.0f);
+    f->zk = f->z_base;
+    f->zt = f->z_base;
     f->phase = ts_frand() * 2.0f * TS_PI;
     f->dir = (idx & 1) ? 1 : -1;
     f->want_dir = f->dir;
@@ -772,12 +899,55 @@ void fish_init(fish_t *f, const fish_spec_t *sp, int idx)
     f->thrust = 0.65f;
     f->thrusting = 1;
     f->thrust_t = 0.8f + ts_frand() * 1.6f;
-    f->zk = 0.86f + ts_frand() * 0.16f;
-    f->zt = f->zk;
     f->z_timer = 4.0f + ts_frand() * 9.0f;
-    f->tx = 180.0f;
-    f->ty = 160.0f;
-    fish_pick_target(f);
+
+    /* 群游：毛鳞鱼 / 青鳉 同花纹同体型成一伙，第一条为群首，其余排在群首身后 */
+    if (sp->pat == FISH_PAT_CAPELIN || sp->pat == FISH_PAT_MEDAKA) {
+        int lead = -1;
+        int cnt = 0;
+        if (ts_roster) {
+            for (int i = 0; i < ts_roster_n; i++) {
+                const fish_t *o = &ts_roster[i];
+                if (!o->ready || o == f || o->shape != sp->shape || o->pat != sp->pat) {
+                    continue;
+                }
+                cnt++;
+                lead = (o->school == 1) ? (int)o->idx : (int)o->leader;
+            }
+        }
+        if (lead < 0) {
+            f->school = 1;
+            f->slot = 0;
+        } else {
+            f->school = 2;
+            f->leader = (int8_t)lead;
+            f->slot = (uint8_t)cnt;
+        }
+    }
+
+    /* 初始位置：跟班排在群首身后；独游鱼用同一套最远点采样，开局就铺满水域 */
+    if (f->school == 2 && ts_roster && f->leader >= 0) {
+        const fish_t *ld = &ts_roster[f->leader];
+        float back = 16.0f + 10.0f * (float)f->slot;
+        float side = ((f->slot & 1) ? -1.0f : 1.0f) * (7.0f + 2.0f * (float)((f->slot - 1) / 2));
+        f->x = ld->x - (float)ld->dir * back;
+        f->y = ld->y + side;
+        if (!ts_zone_ok(f->x, f->y, fish_margin(f))) {
+            f->x = ld->x;
+            f->y = ld->y;
+        }
+        f->tx = f->x;
+        f->ty = f->y;
+    } else {
+        f->x = 180.0f;
+        f->y = 160.0f;
+        f->tx = f->x;
+        f->ty = f->y;
+        fish_pick_target(f);
+        f->x = f->tx;
+        f->y = f->ty;
+        fish_pick_target(f); /* 再挑一个远处的目的地 */
+    }
 
     if (f->shape == FISH_SHAPE_JELLY) {
         f->cx = (float)f->w * 0.5f;
@@ -814,6 +984,7 @@ void fish_init(fish_t *f, const fish_spec_t *sp, int idx)
         make_spindle_sprite(f);
         break;
     }
+    f->ready = 1;
 }
 
 void fish_free(fish_t *f)
@@ -822,6 +993,7 @@ void fish_free(fish_t *f)
         heap_caps_free(f->spr_r);
         f->spr_r = NULL;
     }
+    f->ready = 0;
 }
 
 /* 局部内联调暗：避免内层逐像素跨文件调用 ts_dim565 */
@@ -1119,6 +1291,23 @@ void fish_step_and_draw(fish_t *f, float dt, int b256)
     const shape_mot_t *m = &k_mot[f->shape];
     int jelly = (f->shape == FISH_SHAPE_JELLY);
 
+    /* 跟游：目标 = 群首身后槽位（随群首朝向变化）；槽位越界就贴向群首 */
+    if (f->school == 2 && ts_roster && f->leader >= 0 && f->leader < ts_roster_n) {
+        const fish_t *ld = &ts_roster[f->leader];
+        if (ld->ready) {
+            float back = 16.0f + 10.0f * (float)f->slot;
+            float side = ((f->slot & 1) ? -1.0f : 1.0f) * (7.0f + 2.0f * (float)((f->slot - 1) / 2));
+            float tx = ld->x - (float)ld->dir * back;
+            float ty = ld->y + side;
+            if (!ts_zone_ok(tx, ty, fish_margin(f) * 0.5f)) {
+                tx = ld->x;
+                ty = ld->y;
+            }
+            f->tx = tx;
+            f->ty = ty;
+        }
+    }
+
     /* M3：惊鱼优先，其次趋食（水母不参与） */
     float speed_mul = 1.0f;
     float forced_mul = 1.0f;
@@ -1135,18 +1324,16 @@ void fish_step_and_draw(fish_t *f, float dt, int b256)
             float dd = sqrtf(ddx * ddx + ddy * ddy) + 0.001f;
             float tx = f->x + ddx / dd * 130.0f;
             float ty = f->y + ddy / dd * 130.0f;
-            if (tx < ts_fish_xmin) {
-                tx = ts_fish_xmin;
-            } else if (tx > ts_fish_xmax) {
-                tx = ts_fish_xmax;
+            float esc = 1.0f;
+            for (int k = 0; k < 5 && !ts_zone_ok(tx, ty, fish_margin(f)); k++) {
+                esc *= 0.5f; /* 逃跑方向撞到水域边界：逐步缩短，不往岸上冲 */
+                tx = f->x + ddx / dd * 130.0f * esc;
+                ty = f->y + ddy / dd * 130.0f * esc;
             }
-            if (ty < ts_fish_ymin) {
-                ty = ts_fish_ymin;
-            } else if (ty > ts_fish_ymax) {
-                ty = ts_fish_ymax;
+            if (ts_zone_ok(tx, ty, 4.0f)) {
+                f->tx = tx;
+                f->ty = ty;
             }
-            f->tx = tx;
-            f->ty = ty;
             forced = 1;
             forced_mul = 2.7f;
         } else {
@@ -1169,7 +1356,7 @@ void fish_step_and_draw(fish_t *f, float dt, int b256)
     float dx = f->tx - f->x;
     float dy = f->ty - f->y;
     float d = sqrtf(dx * dx + dy * dy) + 0.001f;
-    if (d < 14.0f && !forced) {
+    if (d < 14.0f && !forced && f->school != 2) {
         fish_pick_target(f);
         dx = f->tx - f->x;
         dy = f->ty - f->y;
@@ -1225,25 +1412,86 @@ void fish_step_and_draw(fish_t *f, float dt, int b256)
         /* 水母：伞盖收缩时推进、舒张时滑行 */
         speed_mul = 0.55f + 0.75f * (0.5f - 0.5f * ts_wsinf(f->phase));
     }
+    if (f->school == 2) {
+        speed_mul *= 1.12f; /* 跟游略快一点，跟得上群首 */
+    }
 
     float tvx = dx / d * f->speed * speed_mul;
     float tvy = dy / d * f->speed * speed_mul + ts_wsinf(ts_t * 1.15f + f->phase * 0.37f) * 5.0f;
+
+    /* 分离转向：靠太近就上下/侧向让开（同群不互斥），力上限与自身速度挂钩 */
+    if (!jelly && ts_roster) {
+        float ri = fish_radius(f);
+        float ax = 0.0f, ay = 0.0f;
+        for (int i = 0; i < ts_roster_n; i++) {
+            const fish_t *o = &ts_roster[i];
+            if (o == f || !o->ready || o->shape == FISH_SHAPE_JELLY) {
+                continue;
+            }
+            if (f->school == 2 && fish_same_school(f, o)) {
+                continue;
+            }
+            float ddx = f->x - o->x;
+            float ddy = f->y - o->y;
+            float d2 = ddx * ddx + ddy * ddy;
+            float md = ri + fish_radius(o) + 8.0f;
+            if (d2 >= md * md) {
+                continue;
+            }
+            float dd;
+            if (d2 < 1.0f) {
+                ddx = (float)(-f->dir);
+                ddy = (i & 1) ? 1.0f : -1.0f;
+                dd = 1.0f;
+            } else {
+                dd = sqrtf(d2);
+            }
+            float w = (md - dd) / md;
+            ax += ddx / dd * w * 60.0f;
+            ay += ddy / dd * w * 95.0f; /* 纵向让位优先：鱼群更倾向上下错开 */
+        }
+        float mag = sqrtf(ax * ax + ay * ay);
+        float maxa = f->speed * 1.3f;
+        if (mag > maxa) {
+            ax = ax * maxa / mag;
+            ay = ay * maxa / mag;
+        }
+        if (forced) {
+            ax *= 0.35f; /* 追食/惊鱼时让位弱化 */
+            ay *= 0.35f;
+        }
+        tvx += ax;
+        tvy += ay;
+    }
+
     float k = dt * 2.6f * (speed_mul > 1.0f ? 1.5f : 1.0f);
     if (k > 0.5f) {
         k = 0.5f;
     }
     f->vx += (tvx - f->vx) * k;
     f->vy += (tvy - f->vy) * k;
+    float ox = f->x, oy = f->y;
     f->x += f->vx * dt;
     f->y += f->vy * dt;
 
-    /* 软边界：越界就把目标点拉回安全区内 */
-    float bcx = (ts_fish_xmin + ts_fish_xmax) * 0.5f;
-    float bcy = (ts_fish_ymin + ts_fish_ymax) * 0.5f;
-    if (f->x < ts_fish_xmin || f->x > ts_fish_xmax || f->y < ts_fish_ymin || f->y > ts_fish_ymax) {
-        fish_pick_target(f);
-        f->tx = bcx + (bcx - f->x) * 0.5f;
-        f->ty = bcy + (bcy - f->y) * 0.4f;
+    /* 水域边界：沿边滑动（硬约束，不越出水域/水池），再就近挑一个安全目标返回 */
+    float mb = fish_margin(f) * 0.45f;
+    if (!ts_zone_ok(f->x, f->y, mb)) {
+        if (ts_zone_ok(f->x, oy, mb)) {
+            f->y = oy;
+            f->vy *= -0.25f;
+        } else if (ts_zone_ok(ox, f->y, mb)) {
+            f->x = ox;
+            f->vx *= -0.25f;
+        } else {
+            f->x = ox;
+            f->y = oy;
+            f->vx *= 0.4f;
+            f->vy *= 0.4f;
+        }
+        if (f->school != 2) {
+            fish_inward_target(f, fish_margin(f));
+        }
     }
 
     if (dt > 0.0f) {
@@ -1251,7 +1499,12 @@ void fish_step_and_draw(fish_t *f, float dt, int b256)
             /* 深度缓慢变化：远小近大 + 远鱼略暗 */
             f->z_timer -= dt;
             if (f->z_timer <= 0.0f) {
-                f->zt = 0.82f + ts_frand() * 0.24f;
+                f->zt = f->z_base + (ts_frand() - 0.5f) * 0.10f; /* 在本鱼深度档附近缓慢起伏 */
+                if (f->zt < 0.72f) {
+                    f->zt = 0.72f;
+                } else if (f->zt > 1.10f) {
+                    f->zt = 1.10f;
+                }
                 f->z_timer = 5.0f + ts_frand() * 9.0f;
             }
             float kz = dt * 0.25f;
