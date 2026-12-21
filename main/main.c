@@ -265,7 +265,7 @@ static void touch_poll(void)
     } else if (prev) {
         int64_t dur = now_ms - press_ms;
         if (moved >= 26.0f) {
-            /* 滑动：惊鱼（X 卡 1 时 ts_scare 内部用中线兜底） */
+            /* 滑动：惊鱼（M3.11 验证 X 轴已恢复，直接用触点坐标） */
             ts_scare(lx, ly);
             ESP_LOGI(TAG, "TOUCH release: swipe %.0fpx %lldms -> scare at x=%u y=%u", moved,
                      (long long)dur, lx, ly);
@@ -274,11 +274,10 @@ static void touch_poll(void)
             ESP_LOGI(TAG, "TOUCH release: long press %lldms -> %s", (long long)dur,
                      ts_is_paused() ? "paused" : "resumed");
         } else {
-            /* 点按：撒食物；X 轴硬件缺陷卡在 1 时用屏幕中线兜底（Y 仍精确） */
-            uint16_t fx = (lx <= 2) ? 180 : lx;
-            int n = ts_feed(fx, ly, 3);
-            ESP_LOGI(TAG, "TOUCH release: tap %lldms -> feed %d at x=%u y=%u (x_fix=%d)", (long long)dur,
-                     n, fx, ly, lx <= 2 ? 1 : 0);
+            /* 点按：在触点处撒食物（X 轴已恢复，无需中线兜底） */
+            int n = ts_feed(lx, ly, 3);
+            ESP_LOGI(TAG, "TOUCH release: tap %lldms -> feed %d at x=%u y=%u", (long long)dur,
+                     n, lx, ly);
         }
     }
     prev = pressed;

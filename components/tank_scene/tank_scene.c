@@ -1566,9 +1566,6 @@ void ts_scare(float x, float y)
     if (!s_ready) {
         return;
     }
-    if (x <= 2.0f) {
-        x = 180.0f; /* 触摸 X 轴卡 1 时兜底 */
-    }
     s_scare_x = x;
     s_scare_y = y;
     s_scare_t = SCARE_SEC;
