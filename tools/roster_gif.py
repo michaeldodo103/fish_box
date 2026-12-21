@@ -94,7 +94,14 @@ FX = {
     'japanese':  dict(fog=(182, 186, 170), glass=30, caustic=22, rays=0),
     'arctic':    dict(fog=(112, 170, 208), glass=85, caustic=46, rays=50),
 }
-FISH_ZMIN, FISH_ZMAX = 0.68, 1.16
+FISH_ZMIN, FISH_ZMAX = 0.63, 1.23   # 与 fish.c FISH_EZMIN/MAX 一致（纵向透视后的有效深度范围）
+# 顶部水面波光带强度（tank_theme.ripple）；0 = 关闭
+RIPPLES = {'tropical': 100, 'chinese': 0, 'caribbean': 88, 'japanese': 0, 'arctic': 0}
+
+
+def zed(st):
+    """M3.10 俯视透视：画面下方的鱼更近（更大更清），上方更远（更小更雾）。"""
+    return st['z'] * (0.92 + 0.16 * (st['y'] / 360.0))
 
 _STATIC_FX = None
 
@@ -204,8 +211,9 @@ def overlay_caustic(arr, blobs, fx, t):
     for b in blobs:
         cx = b['bx'] + b['ax'] * math.sin(b['w1'] * t + b['ph'])
         cy = b['by'] + b['ay'] * math.sin(b['w2'] * t + b['ph'] * 1.7)
-        rx, ry = b['rx'], b['ry']
         cxi, cyi = int(round(cx)), int(round(cy))
+        kf = 0.80 + 0.40 * cyi / 360.0      # 俯视透视：光斑越靠下越大
+        rx, ry = max(1, int(b['rx'] * kf)), max(1, int(b['ry'] * kf))
         xa, xb = max(0, cxi - rx), min(W - 1, cxi + rx)
         ya, yb = max(0, cyi - ry), min(H - 1, cyi + ry)
         if xa > xb or ya > yb:
@@ -225,7 +233,7 @@ def overlay_shadows(arr, states):
     H, W, _ = arr.shape
     for st in states:
         f = st['f']
-        s = st['z']
+        s = zed(st)
         cx = 180 + (st['x'] - 180) * s
         cy = 170 + (st['y'] - 170) * s
         jelly = f.shape == 'jelly'
@@ -547,13 +555,14 @@ def draw_state(img, st, fx=None):
     if st['turn_t'] > 0.0:
         pr = min(1.0, max(0.0, 1.0 - st['turn_t'] / st['turn_dur']))
     fog565, fq, bright = None, 0, 100
+    z = zed(st)
     if fx:
-        zn = min(1.0, max(0.0, (st['z'] - FISH_ZMIN) / (FISH_ZMAX - FISH_ZMIN)))
+        zn = min(1.0, max(0.0, (z - FISH_ZMIN) / (FISH_ZMAX - FISH_ZMIN)))
         fq = int((1.0 - zn) * (1.0 - zn) * 80) + 1
         bright = int((80 + zn * 20) * 256 / 100)
         fog565 = ts_rgb(*fx['fog'])
-    draw_fish(img, st['f'], 180 + (st['x'] - 180) * st['z'], 170 + (st['y'] - 170) * st['z'],
-              scale=st['z'], pitch=st['pitch'], phase=st['phase'], thrust=st['thrust'],
+    draw_fish(img, st['f'], 180 + (st['x'] - 180) * z, 170 + (st['y'] - 170) * z,
+              scale=z, pitch=st['pitch'], phase=st['phase'], thrust=st['thrust'],
               turn_pr=pr, turn_from=st['turn_from'], facing=st['dir'], vx=st['vx'],
               fog=fog565, fog_fq=fq, bright=bright)
 
@@ -569,18 +578,240 @@ def base_image(name, th):
     return im
 
 
-def compose_frame(base_np, states, t, fx, blobs, motes):
-    """按固件绘制顺序合成一帧：焦散 → 阴影 → 后景微粒 → 鱼（远→近）→ 前景微粒。"""
+def overlay_ripples(arr, strength, t):
+    """顶部水面波光带（透视排布：上密下疏、上窄下宽），与固件 draw_ripples 同参。"""
+    if strength <= 0:
+        return
+    H, W, _ = arr.shape
+    S = strength
+    for k in range(3):
+        yk = 12.0 + 4.2 * k + 3.2 * k * k
+        hw = 24.0 + 20.0 * k
+        amp = 1.7 + 0.40 * k
+        kf = 0.056 - 0.008 * k
+        sp = 0.68 + 0.14 * k
+        ph = 1.7 * k
+        th = 1.15 + 0.30 * k
+        th2q = th * th * 3.24
+        fade = (1.0 - 0.13 * k) * S * 256.0 / 100.0
+        rmax = int(math.ceil(th * 1.8))
+        xs = np.arange(max(0, int(180 - hw)), min(W - 1, int(180 + hw)) + 1)
+        u = (xs - 180.0) / hw
+        v = 1.0 - u * u
+        win = np.sqrt(np.clip(v, 0, None)) * (0.72 + 0.28 * np.clip(v, 0, None))
+        yy = (yk + amp * np.sin(xs * kf + t * sp + ph)
+              + 0.45 * amp * np.sin(xs * kf * 2.3 - t * sp * 0.7 + ph * 2.1) + 2.6 * u * u)
+        for i in range(len(xs)):
+            if v[i] <= 0.0:
+                continue
+            x = int(xs[i])
+            yc = yy[i]
+            py0 = int(round(yc))
+            for py in range(py0 - rmax, py0 + rmax + 1):
+                if py < 0 or py >= H:
+                    continue
+                wgt = 1.0 - ((py - yc) ** 2) / th2q
+                if wgt <= 0.0:
+                    continue
+                if (x - 180) ** 2 + (py - 180) ** 2 > 176 * 176:
+                    continue
+                a = win[i] * fade * wgt
+                if a <= 1:
+                    continue
+                arr[py, x, 0] = min(255.0, arr[py, x, 0] + a * 2 / 256.0 * 8.2)
+                arr[py, x, 1] = min(255.0, arr[py, x, 1] + a * 7 / 256.0 * 4.06)
+                arr[py, x, 2] = min(255.0, arr[py, x, 2] + a * 3 / 256.0 * 8.2)
+
+
+class Fg:
+    """前景剪影层（M3.10）：与固件 ts_fg_blade / shard / ribbon / blob 原语一一对应。
+    在 4x 超采样 RGBA 画布上绘制后降采样合成，柔边效果近似固件 alpha 混合。"""
+    S = 4
+
+    def __init__(self, t):
+        self.im = Image.new('RGBA', (360 * self.S, 360 * self.S), (0, 0, 0, 0))
+        self.d = ImageDraw.Draw(self.im)
+        self.t = t
+
+    def poly(self, pts, col, a):
+        a = max(0.0, min(255.0, a))
+        self.d.polygon([(x * self.S, y * self.S) for x, y in pts],
+                       fill=(int(col[0]), int(col[1]), int(col[2]), int(a)))
+
+    def blade(self, bx, by, h, w0, bend, sway, ph, c0, c1, amax, freq=0.9, k=2.4, rim=0.0, rimc=(120, 190, 150)):
+        def cen(u):
+            return (bx + bend * u * u + sway * (u ** 1.5) * math.sin(freq * self.t + ph - k * u), by - h * u)
+        def hw(u):
+            if u < 0.78:
+                return w0 * (1.0 - 0.22 * u)
+            v = (u - 0.78) / 0.22
+            return w0 * 0.8296 * math.sqrt(max(0.0, 1.0 - v * v))
+        seg = 10
+        for s in range(seg):
+            u0, u1 = s / seg, min(1.0, (s + 1) / seg + 0.004)
+            L, R = [], []
+            for i in range(7):
+                u = u0 + (u1 - u0) * i / 6
+                cx, cy = cen(u)
+                w = hw(u)
+                L.append((cx - w, cy)); R.append((cx + w, cy))
+            uu = (u0 + u1) * 0.5
+            col = tuple(int(round(c0[j] + (c1[j] - c0[j]) * uu)) for j in range(3))
+            self.poly(L + R[::-1], col, amax * (0.78 + 0.22 * uu))
+            if rim > 0:
+                L2 = [(x + 1.6, y) for x, y in L]
+                self.poly(L + L2[::-1], rimc, amax * rim * (0.55 + 0.45 * uu))
+
+    def shard(self, bx, by, tx, ty, w0, c_lit, c_dark, amax, a_lit=0.9):
+        dx, dy = tx - bx, ty - by
+        L = math.hypot(dx, dy) or 1.0
+        nx, ny = -dy / L, dx / L
+        if nx > 0:
+            nx, ny = -nx, -ny
+        def pt(u, side):
+            w = w0 * (1.0 - u) ** 0.7
+            return (bx + dx * u + nx * w * side, by + dy * u + ny * w * side)
+        seg = 10
+        for s in range(seg):
+            u0, u1 = s / seg, min(1.0, (s + 1) / seg + 0.006)
+            uu = (u0 + u1) * 0.5
+            self.poly([pt(u0, -1), pt(u1, -1), (bx + dx * u1, by + dy * u1), (bx + dx * u0, by + dy * u0)],
+                      c_lit, amax * a_lit * (1.0 - 0.35 * uu))
+            self.poly([pt(u0, 1), pt(u1, 1), (bx + dx * u1, by + dy * u1), (bx + dx * u0, by + dy * u0)],
+                      c_dark, amax * (0.95 - 0.30 * uu))
+
+    def ribbon(self, x0, y0, x1, y1, x2, y2, w0, w1, col, a0, a1, wave=0.0, freq=1.1, ph=0.0, rim=0.0, rimc=(0, 0, 0)):
+        def P(u):
+            x = (1 - u) ** 2 * x0 + 2 * (1 - u) * u * x1 + u * u * x2
+            y = (1 - u) ** 2 * y0 + 2 * (1 - u) * u * y1 + u * u * y2
+            if wave:
+                x += wave * (u ** 1.5) * math.sin(freq * self.t + ph - 2.0 * u)
+            return x, y
+        seg = 14
+        for s in range(seg):
+            u0, u1 = s / seg, min(1.0, (s + 1) / seg + 0.006)
+            ptsL, ptsR = [], []
+            for i in range(5):
+                u = u0 + (u1 - u0) * i / 4
+                x, y = P(u)
+                xa, ya = P(max(0.0, u - 0.01)); xb, yb = P(min(1.0, u + 0.01))
+                tx, ty = xb - xa, yb - ya
+                ln = math.hypot(tx, ty) + 1e-6
+                nx, ny = -ty / ln, tx / ln
+                w = (w0 + (w1 - w0) * u) * 0.5
+                ptsL.append((x + nx * w, y + ny * w)); ptsR.append((x - nx * w, y - ny * w))
+            uu = (u0 + u1) * 0.5
+            self.poly(ptsL + ptsR[::-1], col, a0 + (a1 - a0) * uu)
+            if rim > 0:
+                self.poly(ptsL + [(x + 1.4, y) for x, y in ptsL][::-1], rimc, (a0 + (a1 - a0) * uu) * rim)
+
+    def blob(self, x, y, rx, ry, ang, col, a):
+        pts = []
+        ca, sa = math.cos(ang), math.sin(ang)
+        for i in range(16):
+            th = 2 * math.pi * i / 16
+            px, py = rx * math.cos(th), ry * math.sin(th)
+            pts.append((x + px * ca - py * sa, y + px * sa + py * ca))
+        self.poly(pts, col, a)
+
+    def render(self, frame):
+        small = self.im.resize((360, 360), Image.LANCZOS)
+        out = frame.convert('RGBA')
+        out.alpha_composite(small)
+        return out.convert('RGB')
+
+
+def fg_tropical(fc):
+    c0, c1, rim = (6, 34, 32), (30, 92, 64), (96, 176, 128)
+    fc.blade(64, 336, 148, 9.5, -15, 7.6, 0.3, c0, c1, 220, rim=0.34, rimc=rim)
+    fc.blade(83, 343, 114, 8.5, 11, 6.2, 1.9, c0, c1, 208, rim=0.30, rimc=rim)
+    fc.blade(307, 334, 82, 7.5, -11, 5.2, 0.9, c0, c1, 202, rim=0.28, rimc=rim)
+    fc.blade(323, 324, 56, 6.5, -7, 4.0, 2.4, c0, c1, 180, rim=0.24, rimc=rim)
+
+
+def fg_chinese(fc):
+    d0, l0 = (30, 50, 42), (86, 110, 88)
+    reeds = [
+        (54, 344, 106, 10, 0.2, 4.2, 4.5, d0, 190, 140),
+        (62, 344, 138, -6, 1.5, 4.8, 4.5, d0, 190, 140),
+        (80, 344, 122, -10, 3.6, 4.4, 4.5, d0, 190, 140),
+        (70, 342, 116, -9, 2.1, 3.0, 4.0, l0, 160, 118),
+        (86, 342, 102, -6, 4.0, 3.0, 4.0, l0, 160, 118),
+        (242, 356, 112, -10, 0.5, 4.0, 4.2, d0, 184, 136),
+        (250, 356, 136, -14, 1.9, 4.4, 4.2, d0, 184, 136),
+        (256, 356, 108, -10, 2.5, 2.8, 3.8, l0, 156, 112),
+        (264, 356, 84, -6, 3.7, 2.8, 3.8, l0, 156, 112),
+    ]
+    for bx, by, h, bend, ph, w0, w1, col, a0, a1 in reeds:
+        fc.ribbon(bx, by, bx + bend * 0.6, by - h * 0.55, bx + bend, by - h, w0, w1, col, a0, a1,
+                  wave=4.2, freq=1.1, ph=ph)
+
+
+def fg_caribbean(fc):
+    col, rim, g0, g1, grim = (20, 12, 52), (110, 84, 156), (14, 22, 62), (40, 66, 128), (88, 130, 190)
+    def arm(x0, y0, x1, y1, x2, y2, w0, w1, a0, a1, ph):
+        fc.ribbon(x0, y0, x1, y1, x2, y2, w0, w1, col, a0, a1, wave=1.0, freq=1.2, ph=ph, rim=0.42, rimc=rim)
+        fc.blob(x2, y2, w1 * 0.52, w1 * 0.52, 0, col, a1)
+    arm(56, 338, 62, 308, 64, 288, 12.0, 9.5, 236, 224, 0.2)
+    arm(64, 290, 46, 282, 40, 258, 9.5, 6.5, 226, 214, 0.4)
+    arm(40, 260, 33, 249, 37, 234, 6.5, 4.4, 222, 208, 1.1)
+    arm(64, 288, 62, 262, 66, 236, 9.5, 6.2, 228, 214, 2.4)
+    arm(66, 238, 59, 225, 62, 212, 6.2, 4.0, 222, 206, 2.9)
+    arm(66, 290, 84, 284, 90, 262, 9.5, 6.2, 226, 212, 0.8)
+    arm(90, 264, 99, 253, 95, 237, 6.2, 4.0, 220, 204, 1.5)
+    fc.blade(304, 332, 88, 5.2, -13, 4.0, 0.4, g0, g1, 218, rim=0.30, rimc=grim)
+    fc.blade(317, 332, 68, 4.8, -8, 4.0, 1.8, g0, g1, 212, rim=0.28, rimc=grim)
+
+
+def fg_arctic(fc):
+    lit, dark = (188, 226, 246), (18, 56, 92)
+    fc.shard(96, 348, 124, 246, 13.0, lit, dark, 150, 0.92)
+    fc.shard(76, 338, 60, 270, 9.0, lit, dark, 128, 0.90)
+    fc.shard(294, 330, 276, 272, 8.0, lit, dark, 118, 0.88)
+
+
+def fg_japanese(fc):
+    d0, l0 = (44, 62, 46), (98, 120, 90)
+    for bx, h, bend, ph, w0 in ((196, 108, -8, 0.4, 3.4), (205, 92, 7, 1.6, 3.0), (214, 116, -6, 2.8, 3.6)):
+        fc.ribbon(bx, 368, bx + bend * 0.6, 368 - h * 0.55, bx + bend, 368 - h, w0, 1.1, d0, 178, 128,
+                  wave=3.2, freq=1.1, ph=ph)
+    for bx, h, bend, ph in ((202, 102, -6, 0.8), (219, 100, -5, 3.4)):
+        fc.ribbon(bx, 368, bx + bend * 0.6, 368 - h * 0.55, bx + bend, 368 - h, 2.4, 0.9, l0, 146, 104,
+                  wave=3.0, freq=1.1, ph=ph)
+    sway = 2.2 * math.sin(0.55 * fc.t + 0.4)
+    x0, y0, x1, y1, x2, y2 = 42, 50, 66 + sway, 92, 58 + sway * 1.7, 150
+    fc.ribbon(x0, y0, x1, y1, x2, y2, 3.8, 1.1, (54, 62, 48), 182, 132)
+    for i in range(8):
+        u = 0.20 + i * 0.105
+        x = (1 - u) ** 2 * x0 + 2 * (1 - u) * u * x1 + u * u * x2
+        y = (1 - u) ** 2 * y0 + 2 * (1 - u) * u * y1 + u * u * y2
+        side = -1 if i % 2 else 1
+        fc.blob(x + side * 6.5, y + 2, 6.8, 2.5, side * 0.5 + 0.15, (66, 86, 58), 150)
+
+
+FG_BY_THEME = {'tropical': fg_tropical, 'chinese': fg_chinese, 'caribbean': fg_caribbean,
+               'japanese': fg_japanese, 'arctic': fg_arctic}
+
+
+def compose_frame(base_np, states, t, fx, blobs, motes, theme=None):
+    """按固件绘制顺序合成一帧：焦散 → 波光 → 阴影 → 后景微粒 → 鱼（远→近）→ 前景微粒 → 前景剪影。"""
     arr = base_np.copy()
     overlay_caustic(arr, blobs, fx, t)
+    if theme:
+        overlay_ripples(arr, RIPPLES.get(theme, 0), t)
     overlay_shadows(arr, states)
     overlay_motes(arr, motes, False, t)
     frame = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8))
-    for st in sorted(states, key=lambda s: s['z']):
+    for st in sorted(states, key=zed):
         draw_state(frame, st, fx)
     arr = np.asarray(frame).astype(np.float32)
     overlay_motes(arr, motes, True, t)
-    return Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8))
+    frame = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8))
+    if theme and theme in FG_BY_THEME:
+        fc = Fg(t)
+        FG_BY_THEME[theme](fc)
+        frame = fc.render(frame)
+    return frame
 
 
 def run_theme(name, still_only=False):
@@ -608,7 +839,7 @@ def run_theme(name, still_only=False):
             for st in states:
                 step(st, states, dt, rnd, th, t)
             t += dt
-        frame = compose_frame(base_np, states, t, fx, blobs, motes)
+        frame = compose_frame(base_np, states, t, fx, blobs, motes, name)
         sheet.paste(frame, ((k % 2) * 360, (k // 2) * 360))
         if k == 3:
             frame.save(os.path.join(OUT_DIR, f'roster_{name}_still.png'))
@@ -635,7 +866,7 @@ def run_theme(name, still_only=False):
     tmp = tempfile.mkdtemp(prefix='roster_')
     try:
         for i in range(n):
-            frame = compose_frame(base_np, states, t, fx, blobs, motes)
+            frame = compose_frame(base_np, states, t, fx, blobs, motes, name)
             frame.save(os.path.join(tmp, f'f{i:03d}.png'))
             for st in states:
                 step(st, states, dt, rnd, th, t)

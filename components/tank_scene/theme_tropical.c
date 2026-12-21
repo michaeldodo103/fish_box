@@ -175,6 +175,19 @@ static const fish_spec_t k_tropical_fish[] = {
     {26, 14, 52.0f, 0x1DCB, 0xAF77, 0x10C9, 0, FISH_SHAPE_SPINDLE, FISH_PAT_PLAIN, 0.08f, 0.55f},
 };
 
+/* M3.10 前景遮挡：左下/右下海带剪影（近景视差 + 柔边 + 左侧受光边），色随昼夜调暗 */
+static void tropical_draw_fg(int b256)
+{
+    int dk = 82 + (b256 * 18) / 256; /* 昼夜 82..100% */
+    uint16_t c0 = ts_dim565(ts_rgb565i(6, 34, 32), b256);
+    uint16_t c1 = ts_dim565(ts_rgb565i(30, 92, 64), b256);
+    uint16_t rim = ts_dim565(ts_rgb565i(96, 176, 128), b256);
+    ts_fg_blade(64.0f, 336.0f, 148.0f, 9.5f, -15.0f, 7.6f, 0.9f, 0.3f, 2.4f, c0, c1, 220 * dk / 100, 0.34f, rim);
+    ts_fg_blade(83.0f, 343.0f, 114.0f, 8.5f, 11.0f, 6.2f, 0.9f, 1.9f, 2.4f, c0, c1, 208 * dk / 100, 0.30f, rim);
+    ts_fg_blade(307.0f, 334.0f, 82.0f, 7.5f, -11.0f, 5.2f, 0.9f, 0.9f, 2.4f, c0, c1, 202 * dk / 100, 0.28f, rim);
+    ts_fg_blade(323.0f, 324.0f, 56.0f, 6.5f, -7.0f, 4.0f, 0.9f, 2.4f, 2.4f, c0, c1, 180 * dk / 100, 0.24f, rim);
+}
+
 const theme_desc_t k_theme_tropical = {
     .id = "tropical",
     .name = "热带",
@@ -199,4 +212,6 @@ const theme_desc_t k_theme_tropical = {
     .glass = 85,
     .caustic = 78,
     .rays = 65,
+    .draw_fg = tropical_draw_fg,
+    .ripple = 100,
 };

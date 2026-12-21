@@ -74,6 +74,9 @@ typedef struct theme_desc {
     uint8_t glass;    /* 圆形舷窗暗角 + 内壁高光环 */
     uint8_t caustic;  /* 动态焦散光斑（水体光纹缓慢游走） */
     uint8_t rays;     /* 背景顶光光柱（烘焙进静态层，零运行时开销） */
+    /* M3.10 纵深增强 */
+    void (*draw_fg)(int b256); /* 前景剪影（水草/珊瑚/冰棱/芦苇，画在鱼之后；近景视差 + 柔边遮挡） */
+    uint8_t ripple;   /* 顶部水面波光带（透视排布的横向波状亮带，0 关闭） */
 } theme_desc_t;
 
 extern const theme_desc_t k_theme_tropical;

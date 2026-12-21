@@ -28,6 +28,8 @@ typedef struct {
     float p_bubbles;
     float p_fish;
     float p_bg;
+    float p_ripple;  /* 顶部波光（含慢层列表登记） */
+    float p_fg;      /* 前景剪影（含慢层列表登记） */
     int bg_builds;   /* 当前窗口内静态层重建次数 */
     int theme_idx;   /* 当前主题序号 */
     char theme[12];  /* 当前主题 id（ascii） */

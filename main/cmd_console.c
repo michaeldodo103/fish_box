@@ -192,8 +192,8 @@ static int cmd_scene(int argc, char **argv)
            st.step_ms, fs.ms, fs.calls, (unsigned)fs.px,
            (float)fs.px * 100.0f / (float)(LCD_H_RES * LCD_V_RES));
     {
-        printf("phase: restore=%.2f weeds=%.2f bubbles=%.2f fish=%.2f bg=%.2f ms (bg_builds=%d)\n",
-               st.p_restore, st.p_weeds, st.p_bubbles, st.p_fish, st.p_bg, st.bg_builds);
+        printf("phase: restore=%.2f weeds=%.2f bubbles=%.2f fish=%.2f ripple=%.2f fg=%.2f bg=%.2f ms (bg_builds=%d)\n",
+               st.p_restore, st.p_weeds, st.p_bubbles, st.p_fish, st.p_ripple, st.p_fg, st.p_bg, st.bg_builds);
         printf("lcd  : last flush win=%.2f swap=%.2f tx=%.2f wait=%.2f (isr=%.2f wake=%.2f) ms\n",
                fs.win_ms, fs.swap_ms, fs.tx_ms, fs.wait_ms, fs.isr_ms, fs.wake_ms);
     }

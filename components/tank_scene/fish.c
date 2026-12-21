@@ -16,12 +16,26 @@ static const char *TAG = "tank_fish";
 /* 深度范围（远→近）：zk 越小越远；M3.9 起扩大纵深并叠加雾化/暗角 */
 #define FISH_ZMIN 0.68f
 #define FISH_ZMAX 1.16f
+/* 纵向透视后的有效深度范围（俯视感：y 越靠下越近，缩放 ×0.92..1.08） */
+#define FISH_EZMIN 0.63f
+#define FISH_EZMAX 1.23f
+
+/* 有效深度：深度档 × 纵向透视（画面上方更远略小、下方更近略大） */
+static inline float fish_depth(const fish_t *f)
+{
+    return f->zk * (0.92f + 0.16f * (f->y / 360.0f));
+}
+
+float fish_sort_depth(const fish_t *f)
+{
+    return fish_depth(f);
+}
 
 /* 屏幕投影：透视缩放 + 虚拟相机漂移视差（近鱼视差更大 → 立体纵深） */
 static inline void fish_project(const fish_t *f, float *ox, float *oy)
 {
-    float s = f->zk;
-    float par = 0.30f + (s - FISH_ZMIN) * 2.2f;
+    float s = fish_depth(f);
+    float par = 0.30f + (s - FISH_EZMIN) * 2.2f;
     *ox = FISH_VP_X + (f->x - FISH_VP_X) * s + ts_cam_x * par;
     *oy = FISH_VP_Y + (f->y - FISH_VP_Y) * s + ts_cam_y * par;
 }
@@ -35,7 +49,7 @@ typedef struct {
 
 static void fish_shade_make(const fish_t *f, int b256, fish_shade_t *sh)
 {
-    float zn = (f->zk - FISH_ZMIN) / (FISH_ZMAX - FISH_ZMIN);
+    float zn = (fish_depth(f) - FISH_EZMIN) / (FISH_EZMAX - FISH_EZMIN);
     if (zn < 0.0f) {
         zn = 0.0f;
     } else if (zn > 1.0f) {
@@ -92,13 +106,13 @@ static const shape_mot_t k_mot[] = {
 static float fish_margin(const fish_t *f)
 {
     float m = (float)(f->w > f->h ? f->w : f->h);
-    return 0.32f * m * f->zk;
+    return 0.32f * m * fish_depth(f);
 }
 
 static float fish_radius(const fish_t *f)
 {
     float m = (float)(f->w > f->h ? f->w : f->h);
-    return 0.38f * m * f->zk;
+    return 0.38f * m * fish_depth(f);
 }
 
 /* 同群鱼：群首与其跟班，或同一群首下的跟班 */
@@ -1078,7 +1092,7 @@ static const jelly_tent_t k_jelly_tents[] = {
 static void draw_jelly(fish_t *f, int b256)
 {
     int w = f->w, h = f->h;
-    float s = f->zk;
+    float s = fish_depth(f);
     float pl = ts_wsinf(f->phase);
     float sx = s * (1.0f + 0.085f * pl);
     float sy = s * (1.0f - 0.060f * pl);
@@ -1225,7 +1239,7 @@ static void draw_fish_body(fish_t *f, int b256)
         }
     }
 
-    float s = f->zk;
+    float s = fish_depth(f);
     float p = f->pitch;
     float cp = cosf(p);
     float sp = sinf(p);
@@ -1321,7 +1335,7 @@ void fish_draw_shadow(const fish_t *f)
     if (!f->spr_r) {
         return;
     }
-    float s = f->zk;
+    float s = fish_depth(f);
     float Cx, Cy;
     fish_project(f, &Cx, &Cy);
     int jelly = (f->shape == FISH_SHAPE_JELLY);
@@ -1355,7 +1369,7 @@ void fish_draw_shadow(const fish_t *f)
     if (yb > TS_H - 1) {
         yb = TS_H - 1;
     }
-    float zn = (s - FISH_ZMIN) / (FISH_ZMAX - FISH_ZMIN);
+    float zn = (s - FISH_EZMIN) / (FISH_EZMAX - FISH_EZMIN);
     if (zn < 0.0f) {
         zn = 0.0f;
     } else if (zn > 1.0f) {

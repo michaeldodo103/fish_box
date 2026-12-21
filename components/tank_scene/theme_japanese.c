@@ -189,6 +189,41 @@ static void japanese_build_bg(int lvl)
     }
 }
 
+/* M3.10 前景遮挡：池畔右侧细草 + 左上垂枝带叶（近景视差 + 柔边），色调贴合枯山水 */
+static void japanese_reed(float bx, float by, float h, float bend, float w0, float w1, float wave, float ph,
+                          uint16_t col, int a0, int a1)
+{
+    ts_fg_ribbon(bx, by, bx + bend * 0.6f, by - h * 0.55f, bx + bend, by - h, w0, w1, col, a0, a1,
+                 wave, 1.1f, ph, 0.0f, 0);
+}
+
+static void japanese_draw_fg(int b256)
+{
+    int dk = 86 + (b256 * 14) / 256;
+    uint16_t d0 = ts_dim565(ts_rgb565i(44, 62, 46), b256);
+    uint16_t l0 = ts_dim565(ts_rgb565i(98, 120, 90), b256);
+    /* 池畔右侧细草（根在屏下缘外，底端不可见） */
+    japanese_reed(196.0f, 368.0f, 108.0f, -8.0f, 3.4f, 1.1f, 3.2f, 0.4f, d0, 178 * dk / 100, 128 * dk / 100);
+    japanese_reed(205.0f, 368.0f, 92.0f, 7.0f, 3.0f, 1.1f, 3.2f, 1.6f, d0, 178 * dk / 100, 128 * dk / 100);
+    japanese_reed(214.0f, 368.0f, 116.0f, -6.0f, 3.6f, 1.1f, 3.2f, 2.8f, d0, 178 * dk / 100, 128 * dk / 100);
+    japanese_reed(202.0f, 368.0f, 102.0f, -6.0f, 2.4f, 0.9f, 3.0f, 0.8f, l0, 146 * dk / 100, 104 * dk / 100);
+    japanese_reed(219.0f, 368.0f, 100.0f, -5.0f, 2.4f, 0.9f, 3.0f, 3.4f, l0, 146 * dk / 100, 104 * dk / 100);
+    /* 左上垂枝带叶 */
+    float sway = 2.2f * ts_wsinf(0.55f * ts_t + 0.4f);
+    float x0 = 42.0f, y0 = 50.0f, x1 = 66.0f + sway, y1 = 92.0f, x2 = 58.0f + sway * 1.7f, y2 = 150.0f;
+    uint16_t br = ts_dim565(ts_rgb565i(54, 62, 48), b256);
+    uint16_t lf = ts_dim565(ts_rgb565i(66, 86, 58), b256);
+    ts_fg_ribbon(x0, y0, x1, y1, x2, y2, 3.8f, 1.1f, br, 182 * dk / 100, 132 * dk / 100, 0.0f, 1.1f, 0.0f, 0.0f, 0);
+    for (int i = 0; i < 8; i++) {
+        float u = 0.20f + 0.105f * (float)i;
+        float v = 1.0f - u;
+        float lx = v * v * x0 + 2.0f * v * u * x1 + u * u * x2;
+        float ly = v * v * y0 + 2.0f * v * u * y1 + u * u * y2;
+        float side = (i & 1) ? -1.0f : 1.0f;
+        ts_fg_blob(lx + side * 6.5f, ly + 2.0f, 6.8f, 2.5f, side * 0.5f + 0.15f, lf, 150 * dk / 100);
+    }
+}
+
 const theme_desc_t k_theme_japanese = {
     .id = "japanese",
     .name = "日式",
@@ -213,4 +248,6 @@ const theme_desc_t k_theme_japanese = {
     .glass = 30,
     .caustic = 22,
     .rays = 0,
+    .draw_fg = japanese_draw_fg,
+    .ripple = 0,
 };

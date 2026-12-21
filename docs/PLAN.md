@@ -559,3 +559,35 @@ cfg reset -> 复位重启 -> "nvs cfg: 5 key(s) loaded (theme=0 tod=0.420 day=60
 - 实测 `tod` 连续改档：step 瞬时 10.9→13.8 ms（含静态层重建 + bg_finish），1 s 窗口 `bg≈1.2 ms/帧`，无卡死/异常。
 - 回归：`feed` 4 颗 4 s 内 eaten=4；`scare`、`pause on/off`、`key 0`、`theme 0..4` 全部正常；无 E/W/Guru/abort。
 - 设备最终停在 tropical 正午（theme 0、tod 0.5、rotate 600 on）。
+
+
+## 20. 前景遮挡与俯视透视（M3.10，2026-12-21）
+
+M3.9 之后用户选的下一步第一项：立体感补最后一块——前景遮挡 + 俯视透视（水面 / 缸底方向的纵向透视）。
+
+### 20.1 实现
+
+- **主题接口**（`tank_theme.h`）：`theme_desc_t` 加 `draw_fg(int b256)`（前景剪影层）与 `ripple`（顶部水面波光带强度 0–100）。表值：热带 4 片海带 / `ripple=100`，中式 9 根芦苇 / 0，加勒比 7 臂鹿角珊瑚 + 2 片海草 / 88，日式 5 根细草 + 垂枝带叶 / 0，北冰洋 3 根冰棱 / 0。
+- **前景原语**（`tank_scene.c`，原型 `tank_scene_internal.h`）：坐标自动叠加近景视差 `s_fg_dx/dy = ts_cam × 1.6/1.1`；逐像素柔边 alpha（`fg_blend`，565 通道线性），记录脏区到慢层列表 `fx_dirty`：
+  - `ts_fg_blade`：叶/草带，自底向上 `h`，底宽 `w0`（0.78 h 以上 sqrt 收圆尖），`c0→c1` 底到尖渐变，`bend·u² + sway·u^1.5·sin(freq·t+phase−k·u)` 摆动，`rim` 左侧受光细边；
+  - `ts_fg_shard`：冰棱三角薄片（按行 `u`，左面 lit 右面 dark，柔边 0.625）；
+  - `ts_fg_ribbon`：二次贝塞尔细长条（y 单调按行 9 次二分求 u），`w0→w1`、`a0→a1`，斜段按弦斜率加宽（≤1.6）保持法向粗细，`wave·u^1.5·sin(freq·t+phase−2u)` 摆动，可选 rim；
+  - `ts_fg_blob`：旋转软边椭圆（叶片 / 珊瑚尖端）。
+- **前景摆位**：全部沿圆屏左右下缘布置（圆内判定 `ddx²+ddy²≤176²` 隐含在裁剪里），避开鱼群主体水域；鱼游到边缘时被剪影遮住形成前后层次。
+- **俯视透视**（`fish.c`）：`fish_depth(f) = zk · (0.92 + 0.16·y/360)`，`FISH_EZMIN/MAX = 0.63/1.23`；`fish_project` 缩放 `s=fish_depth`、视差 `par=0.30+(s−EZMIN)·2.2`；`fish_shade_make`、软半径、`draw_jelly / draw_fish_body / fish_draw_shadow` 与排序（`fish_sort_depth`）统一改用该值。
+- **焦散透视**（`tank_scene.c`）：`kf = 0.80 + 0.40·cy/360`，光斑 `rx, ry` 随 kf 放大（越靠缸底越近越大）。
+- **顶部波光** `draw_ripples`：3 条横向波状亮带，`yk = 12+4.2k+3.2k²`（上密下疏）、`hw = 24+20k`（上窄下宽）、双谐波 `amp·sin(kf·x+t·sp+ph) + 0.45amp·sin(2.3kf·x−0.7t·sp+2.1ph)`、竖向二次衰减（`th=1.15+0.30k`）、圆内裁剪；加法混合，565 增益 R 2 / G 7 / B 3（按 256 计），与原型观感一致（首版误用 R20/G36/B34，约强 10 倍，已改回）。
+- **慢层节流推屏**（`slowlist_t`，`MAX_SLOW=32`）：前景 / 波光每帧经 `slow_restore` 从 `ts_bg` 静默还原后重画（保证遮挡顺序与不叠加），绘制范围写入 `s_slow`；`slow_push` 只在累计 `sim_dt` 达阈值（前景 0.26 s、波光 0.13 s）时把“上次已推范围 ∪ 当前范围”标脏，避免每帧推全屏。
+- **性能诊断**：新增 `fg_fsin`（折半角 + 三次多项式，替代 libm `sinf`）；`ts_step` 相位计时加 `PH_RIPPLE / PH_FG`，`scene` 打印 `ripple= fg=`。
+
+### 20.2 性能排查与调参
+
+- 首版实测（COM10 正午）：热带 28.1 / 中式 37.9 / 加勒比 33.2 / 日式 60.5 / 北冰洋 41.8 fps（M3.9 基线 45.2 / 58.3 / 56.7 / 106.9 / 51.4）。
+- 加 `fg_fsin` 仅 +1~3 fps；分相位计时显示：前景逐帧重绘 3~6.5 ms、波光 1.7~2.2 ms、慢层还原 +1~1.5 ms。结论：**PSRAM 逐像素混合约 0.4 µs/px**，耗时由剪影像素数直接决定。
+- 调参：剪影精简（中式芦苇 15→9、加勒比珊瑚臂 9→7 且主臂 15→12/9.5→... 收细、右下一片海草去掉、北冰洋冰棱 5→3 且缩短、热带海带 5→4 且缩短、日式细草 8→5）；波光带收窄（`hw 28+24k → 24+20k`、`th 1.35+0.38k → 1.15+0.30k`）；近景视差 1.9/1.3 → 1.6/1.1；节流阈值 0.22/0.10 → 0.26/0.13 s。
+- 调参后实测：热带 32.1 / 中式 43.2 / 加勒比 38.3 / 日式 70.8 / 北冰洋 43.8 fps（相位示例 热带：restore 5.74、ripple 1.71、fg 3.56；中式：fg 4.32）。吃掉的帧率主要来自前景像素重绘与静态层还原，若要进一步追平基线需改为“前景烘焙进静态层 + 动态元素逐像素遮挡掩码”（尚未做）。
+
+### 20.3 验证与预览
+
+- 编译 0 warning / 0 error；烧录 COM10。回归 `theme 0..4`、`feed`、`scare`、`pause on/off`、`key 0`、`tod` 均正常，无 E/W 日志；设备停在 tropical、tod 0.5、rotate 600 on。
+- `tools/roster_gif.py`：`FISH_ZMIN/MAX` 改 0.63/1.23；新增 `zed(st)`（纵向透视，用于阴影 / 鱼绘制 / 排序）、`overlay_caustic` 按 `0.80+0.40·cy/360` 放大光斑、`overlay_ripples`（与固件同参同增益）、`Fg` 类 + 五个 `fg_*` 主题剪影函数，`compose_frame` 末尾合成前景；`roster_*_still/_sheet/.gif` 已重出（正午）。

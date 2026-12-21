@@ -55,3 +55,13 @@ bool ts_food_seek(float fx, float fy, float *ox, float *oy);
 bool ts_food_eat(float fx, float fy, float r);
 /* 惊鱼状态：剩余时间 > 0 返回 true 并写惊慌源坐标 */
 bool ts_scare_get(float *sx, float *sy);
+
+/* M3.10 前景层原语（各 theme_*.c 的 draw_fg 调用）：坐标自动叠加近景相机视差，柔边 alpha 混合写入 ts_fb，
+ * 并登记脏区。颜色由主题按 b256 调暗后传入；alpha 0..255。 */
+void ts_fg_blade(float bx, float by, float h, float w0, float bend, float sway, float freq, float phase, float k,
+                 uint16_t c0, uint16_t c1, int a_max, float rim, uint16_t rimc);
+void ts_fg_shard(float bx, float by, float tx, float ty, float w0, uint16_t c_lit, uint16_t c_dark,
+                 int a_max, float a_lit);
+void ts_fg_ribbon(float x0, float y0, float x1, float y1, float x2, float y2, float w0, float w1,
+                  uint16_t col, int a0, int a1, float wave, float freq, float phase, float rim, uint16_t rimc);
+void ts_fg_blob(float cx, float cy, float rx, float ry, float ang, uint16_t col, int a);

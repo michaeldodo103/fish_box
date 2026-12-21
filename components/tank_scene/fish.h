@@ -34,6 +34,8 @@ typedef struct {
 
 void fish_init(fish_t *f, const fish_spec_t *sp, int idx);
 void fish_free(fish_t *f);
+/* 排序用纵深（深度档 × 纵向透视：画面下方更近更大、上方更远更雾） */
+float fish_sort_depth(const fish_t *f);
 /* 鱼体投影（软阴影）：须在绘制所有鱼之前调用；内部按深度/体型自动淡入淡出 */
 void fish_draw_shadow(const fish_t *f);
 void fish_step_and_draw(fish_t *f, float dt, int b256);

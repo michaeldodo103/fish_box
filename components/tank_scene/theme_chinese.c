@@ -317,6 +317,36 @@ static const float k_chinese_zone[] = {
     214, 300, 150, 300, 118, 290, 102, 270, 94, 250, 108, 232, 124, 220,
 };
 
+/* M3.10 前景遮挡：池岸两侧芦苇（墨绿细长叶，近景视差 + 柔边），与水墨底图相融 */
+static void chinese_reed(float bx, float by, float h, float bend, float w0, float w1, float wave, float ph,
+                         uint16_t col, int a0, int a1)
+{
+    ts_fg_ribbon(bx, by, bx + bend * 0.6f, by - h * 0.55f, bx + bend, by - h, w0, w1, col, a0, a1,
+                 wave, 1.1f, ph, 0.0f, 0);
+}
+
+static void chinese_draw_fg(int b256)
+{
+    int dk = 86 + (b256 * 14) / 256;
+    uint16_t d0 = ts_dim565(ts_rgb565i(30, 50, 42), b256);
+    uint16_t l0 = ts_dim565(ts_rgb565i(86, 110, 88), b256);
+    int a_hi = 190 * dk / 100, a_lo = 140 * dk / 100;
+    int b_hi = 160 * dk / 100, b_lo = 118 * dk / 100;
+    /* 左下池岸芦苇 3 长 + 2 短 */
+    chinese_reed(54.0f, 344.0f, 106.0f, 10.0f, 4.2f, 1.3f, 4.5f, 0.2f, d0, a_hi, a_lo);
+    chinese_reed(62.0f, 344.0f, 138.0f, -6.0f, 4.8f, 1.3f, 4.5f, 1.5f, d0, a_hi, a_lo);
+    chinese_reed(80.0f, 344.0f, 122.0f, -10.0f, 4.4f, 1.3f, 4.5f, 3.6f, d0, a_hi, a_lo);
+    chinese_reed(70.0f, 342.0f, 116.0f, -9.0f, 3.0f, 1.0f, 4.0f, 2.1f, l0, b_hi, b_lo);
+    chinese_reed(86.0f, 342.0f, 102.0f, -6.0f, 3.0f, 1.0f, 4.0f, 4.0f, l0, b_hi, b_lo);
+    /* 右下池岸一小丛（向池心倾斜） */
+    int c_hi = 184 * dk / 100, c_lo = 136 * dk / 100;
+    int e_hi = 156 * dk / 100, e_lo = 112 * dk / 100;
+    chinese_reed(242.0f, 356.0f, 112.0f, -10.0f, 4.0f, 1.3f, 4.2f, 0.5f, d0, c_hi, c_lo);
+    chinese_reed(250.0f, 356.0f, 136.0f, -14.0f, 4.4f, 1.3f, 4.2f, 1.9f, d0, c_hi, c_lo);
+    chinese_reed(256.0f, 356.0f, 108.0f, -10.0f, 2.8f, 1.0f, 3.8f, 2.5f, l0, e_hi, e_lo);
+    chinese_reed(264.0f, 356.0f, 84.0f, -6.0f, 2.8f, 1.0f, 3.8f, 3.7f, l0, e_hi, e_lo);
+}
+
 const theme_desc_t k_theme_chinese = {
     .id = "chinese",
     .name = "中式",
@@ -341,4 +371,6 @@ const theme_desc_t k_theme_chinese = {
     .glass = 32,
     .caustic = 20,
     .rays = 0,
+    .draw_fg = chinese_draw_fg,
+    .ripple = 0,
 };

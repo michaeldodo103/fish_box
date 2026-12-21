@@ -144,6 +144,17 @@ static void arctic_build_bg(int lvl)
     }
 }
 
+/* M3.10 前景遮挡：左下/右下半透明磨砂冰棱（受光面冰蓝白、背光面深蓝） */
+static void arctic_draw_fg(int b256)
+{
+    int dk = 84 + (b256 * 16) / 256;
+    uint16_t lit = ts_dim565(ts_rgb565i(188, 226, 246), b256);
+    uint16_t dark = ts_dim565(ts_rgb565i(18, 56, 92), b256);
+    ts_fg_shard(96.0f, 348.0f, 124.0f, 246.0f, 13.0f, lit, dark, 150 * dk / 100, 0.92f);
+    ts_fg_shard(76.0f, 338.0f, 60.0f, 270.0f, 9.0f, lit, dark, 128 * dk / 100, 0.90f);
+    ts_fg_shard(294.0f, 330.0f, 276.0f, 272.0f, 8.0f, lit, dark, 118 * dk / 100, 0.88f);
+}
+
 const theme_desc_t k_theme_arctic = {
     .id = "arctic",
     .name = "北冰洋",
@@ -168,4 +179,6 @@ const theme_desc_t k_theme_arctic = {
     .glass = 85,
     .caustic = 46,
     .rays = 50,
+    .draw_fg = arctic_draw_fg,
+    .ripple = 0,
 };

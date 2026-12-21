@@ -69,7 +69,9 @@ static float s_step_ms; /* ts_step 平均耗时（ms，EMA） */
 #define PH_BUBBLES 2
 #define PH_FISH    3
 #define PH_BG      4
-#define PH_N       5
+#define PH_RIPPLE  5
+#define PH_FG      6
+#define PH_N       7
 static int64_t s_acc_t[PH_N];
 static float s_phase_ms[PH_N];
 static int s_bg_builds;
@@ -673,11 +675,20 @@ static void draw_caustic(int b256)
     }
     for (int i = 0; i < N_CAUS; i++) {
         const caus_t *c = &s_caus[i];
-        int rx = c->rx, ry = c->ry;
         float cx = c->bx + c->ax * ts_wsinf(c->w1 * ts_t + c->ph) + ts_cam_x * 0.5f;
         float cy = c->by + c->ay * ts_wsinf(c->w2 * ts_t + c->ph * 1.7f) + ts_cam_y * 0.5f;
         int cxi = (int)lroundf(cx);
         int cyi = (int)lroundf(cy);
+        /* 俯视透视：光斑越靠画面下方越近 → 更大更圆 */
+        float kf = 0.80f + 0.40f * (float)cyi / 360.0f;
+        int rx = (int)((float)c->rx * kf);
+        int ry = (int)((float)c->ry * kf);
+        if (rx < 5) {
+            rx = 5;
+        }
+        if (ry < 3) {
+            ry = 3;
+        }
         int xa = cxi - rx, xb = cxi + rx, ya = cyi - ry, yb = cyi + ry;
         if (xb < 0 || yb < 0 || xa > TS_W - 1 || ya > TS_H - 1) {
             continue;
@@ -729,6 +740,559 @@ static void draw_caustic(int b256)
                 }
                 row[px] = (uint16_t)((r << 11) | (g << 5) | b);
             }
+        }
+    }
+}
+
+/* ================= M3.10 前景遮挡层 + 俯视透视 =================
+ * 前景剪影画在所有动态元素之后（鱼、微粒之上），近景视差大于最近处的鱼，
+ * 水草/珊瑚/冰棱/芦苇像贴近玻璃，鱼从其后方游过被遮挡；柔边半透明模拟失焦。
+ * 纵向透视：鱼/焦散/波光随画面 y 变化（上远下近），水面波光带按透视间距排布。 */
+
+static float s_fg_dx, s_fg_dy; /* 近景视差偏移（ts_step 每帧更新，幅度大于最近鱼） */
+
+/* 慢层脏区列表：前景与波光移动很慢（<4px/s），若每帧整块推屏会吃掉大量 QSPI 带宽。
+ * 做法：每帧仍把前景/波光画进 fb（保证与鱼/气泡的遮挡关系正确），但只在位移累积到
+ * 阈值（前景 0.22s / 波光 0.10s）时才把 上次已推范围 与 当前范围 标脏推屏；
+ * 每帧绘制前把上帧慢层各元素范围从 ts_bg 静默还原（不标脏），避免半透明重复叠加。
+ * 用矩形列表而非单一外包框：左右两侧前景分别记账，避免合成一个横跨全屏的大矩形。 */
+#define MAX_SLOW 32
+typedef struct {
+    rect_t r[MAX_SLOW];
+    int n;
+} slowlist_t;
+
+static slowlist_t s_slow;       /* 当前帧累积（fx_dirty 写入） */
+static slowlist_t s_fg_last;    /* 上帧前景实际绘制范围（每帧静默还原） */
+static slowlist_t s_rip_last;   /* 上帧波光实际绘制范围 */
+static slowlist_t s_fg_pushed;  /* 上次已标脏推屏的前景范围 */
+static slowlist_t s_rip_pushed; /* 上次已标脏推屏的波光范围 */
+static bool s_fg_have, s_rip_have;
+static float s_fg_acc, s_rip_acc;
+
+/* 慢层绘制期间的脏区记录：只写入 s_slow，不直接标脏 */
+static inline void fx_dirty(int x, int y, int w, int h)
+{
+    if (w <= 0 || h <= 0) {
+        return;
+    }
+    if (s_slow.n < MAX_SLOW) {
+        rect_t *r = &s_slow.r[s_slow.n++];
+        r->x = (int16_t)x;
+        r->y = (int16_t)y;
+        r->w = (int16_t)w;
+        r->h = (int16_t)h;
+    } else {
+        /* 溢出：并进最后一个矩形 */
+        rect_t *r = &s_slow.r[MAX_SLOW - 1];
+        int x0 = ts_imin((int)r->x, x);
+        int y0 = ts_imin((int)r->y, y);
+        int x1 = ts_imax((int)r->x + (int)r->w, x + w);
+        int y1 = ts_imax((int)r->y + (int)r->h, y + h);
+        r->x = (int16_t)x0;
+        r->y = (int16_t)y0;
+        r->w = (int16_t)(x1 - x0);
+        r->h = (int16_t)(y1 - y0);
+    }
+}
+
+/* 把一组矩形范围从 ts_bg 静默还原（不标脏） */
+static void slow_restore(const slowlist_t *l)
+{
+    for (int i = 0; i < l->n; i++) {
+        const rect_t *r = &l->r[i];
+        int x0 = ts_imax((int)r->x, 0);
+        int x1 = ts_imin((int)r->x + (int)r->w - 1, TS_W - 1);
+        int y0 = ts_imax((int)r->y, 0);
+        int y1 = ts_imin((int)r->y + (int)r->h - 1, TS_H - 1);
+        if (x0 > x1 || y0 > y1) {
+            continue;
+        }
+        size_t bytes = (size_t)(x1 - x0 + 1) * 2;
+        for (int y = y0; y <= y1; y++) {
+            memcpy(&ts_fb[(size_t)y * TS_W + x0], &ts_bg[(size_t)y * TS_W + x0], bytes);
+        }
+    }
+}
+
+static void slow_mark_dirty(const slowlist_t *l)
+{
+    for (int i = 0; i < l->n; i++) {
+        const rect_t *r = &l->r[i];
+        ts_add_rect(r->x, r->y, r->w, r->h);
+    }
+}
+
+/* 节流标脏：上次已推范围（擦掉旧前景/旧波光位置）与当前范围一起标脏 */
+static void slow_push(slowlist_t *pushed, bool *have, const slowlist_t *cur)
+{
+    if (*have) {
+        slow_mark_dirty(pushed);
+    }
+    slow_mark_dirty(cur);
+    *pushed = *cur;
+    *have = true;
+}
+
+/* 快速正弦（最大误差 ~0.5%）：前景摆动/波光只需视觉连续；libm sinf 每次约 1~2µs，
+ * 前景逐行摆动 + 波光逐列调用会把 step 拖慢数毫秒，这里改用多项式近似。 */
+static inline float fg_fsin(float a)
+{
+    a -= 6.28318530718f * floorf(a * 0.159154943092f); /* → [0, 2π) */
+    if (a > 3.14159265f) {
+        a -= 6.28318530718f; /* → [-π, π) */
+    }
+    float sgn = 1.0f;
+    if (a < 0.0f) {
+        a = -a;
+        sgn = -1.0f;
+    }
+    if (a > 1.5707963f) {
+        a = 3.14159265f - a; /* 折到 [0, π/2] */
+    }
+    float x2 = a * a;
+    return sgn * a * (1.0f - x2 * (0.16666667f - x2 * 0.00833333f));
+}
+
+/* 565 通道线性插值（u8 0..256） */
+static inline uint16_t fg_mix565(uint16_t a, uint16_t b, int u8)
+{
+    int r = ((((a >> 11) & 0x1F) * (256 - u8)) + (((b >> 11) & 0x1F) * u8)) >> 8;
+    int g = ((((a >> 5) & 0x3F) * (256 - u8)) + (((b >> 5) & 0x3F) * u8)) >> 8;
+    int bl = (((a & 0x1F) * (256 - u8)) + ((b & 0x1F) * u8)) >> 8;
+    return (uint16_t)((r << 11) | (g << 5) | bl);
+}
+
+/* 柔边 alpha 混合（a 0..256） */
+static inline void fg_blend(uint16_t *row, int x, uint16_t c, int a)
+{
+    if ((unsigned)x >= (unsigned)TS_W || a <= 0) {
+        return;
+    }
+    if (a >= 256) {
+        row[x] = c;
+        return;
+    }
+    int ia = 256 - a;
+    uint16_t d = row[x];
+    int r = ((((d >> 11) & 0x1F) * ia) + (((c >> 11) & 0x1F) * a)) >> 8;
+    int g = ((((d >> 5) & 0x3F) * ia) + (((c >> 5) & 0x3F) * a)) >> 8;
+    int b = (((d & 0x1F) * ia) + ((c & 0x1F) * a)) >> 8;
+    row[x] = (uint16_t)((r << 11) | (g << 5) | b);
+}
+
+/* 叶/草带：自底 (bx,by) 向上长 h；底宽 w0（0.78h 后收圆尖）；c0→c1 底到尖渐变；
+ * bend 弯曲、sway·u^1.5·sin(freq·t+phase-k·u) 摆动；rim>0 时左侧叠受光细边 rimc */
+void ts_fg_blade(float bx, float by, float h, float w0, float bend, float sway, float freq, float phase, float k,
+                 uint16_t c0, uint16_t c1, int a_max, float rim, uint16_t rimc)
+{
+    if (h < 2.0f || w0 < 0.5f) {
+        return;
+    }
+    bx += s_fg_dx;
+    by += s_fg_dy;
+    int y0 = (int)floorf(by - h);
+    int y1 = (int)ceilf(by);
+    if (y0 < 0) {
+        y0 = 0;
+    }
+    if (y1 > TS_H - 1) {
+        y1 = TS_H - 1;
+    }
+    if (y0 > y1) {
+        return;
+    }
+    int minx = TS_W, maxx = -1;
+    for (int y = y0; y <= y1; y++) {
+        float u = (by - (float)y) / h;
+        if (u < 0.0f || u > 1.0f) {
+            continue;
+        }
+        float cx = bx + bend * u * u + sway * u * sqrtf(u) * fg_fsin(freq * ts_t + phase - k * u);
+        float hw;
+        if (u < 0.78f) {
+            hw = w0 * (1.0f - 0.22f * u);
+        } else {
+            float v = (u - 0.78f) / 0.22f;
+            hw = w0 * 0.8296f * sqrtf(1.0f - v * v);
+        }
+        if (hw < 0.15f) {
+            continue;
+        }
+        uint16_t col = fg_mix565(c0, c1, (int)(u * 256.0f));
+        int a_row = (int)((float)a_max * (0.78f + 0.22f * u));
+        int xa = (int)floorf(cx - hw);
+        int xb = (int)ceilf(cx + hw);
+        if (xa < 0) {
+            xa = 0;
+        }
+        if (xb > TS_W - 1) {
+            xb = TS_W - 1;
+        }
+        if (xa > xb) {
+            continue;
+        }
+        if (xa < minx) {
+            minx = xa;
+        }
+        if (xb > maxx) {
+            maxx = xb;
+        }
+        uint16_t *row = &ts_fb[(size_t)y * TS_W];
+        for (int x = xa; x <= xb; x++) {
+            float dx = (float)x - cx;
+            float ad = fabsf(dx);
+            float e = (hw - ad) * 0.625f; /* 柔边 1.6px */
+            if (e <= 0.0f) {
+                continue;
+            }
+            if (e > 1.0f) {
+                e = 1.0f;
+            }
+            fg_blend(row, x, col, (int)((float)a_row * e));
+            if (rim > 0.0f && dx <= -hw + 2.0f) {
+                float rw = (-hw + 2.0f - dx) * 0.5f;
+                if (rw > 1.0f) {
+                    rw = 1.0f;
+                }
+                rw = rw * 0.60f + 0.40f * e;
+                fg_blend(row, x, rimc, (int)((float)a_max * rim * (0.55f + 0.45f * u) * rw));
+            }
+        }
+    }
+    if (maxx >= minx) {
+        fx_dirty(minx - 1, y0, maxx - minx + 3, y1 - y0 + 1);
+    }
+}
+
+/* 冰棱/晶柱：底 (bx,by) → 尖 (tx,ty)，底半宽 w0 → 0；左侧受光面 c_lit（×a_lit），右侧背光面 c_dark */
+void ts_fg_shard(float bx, float by, float tx, float ty, float w0, uint16_t c_lit, uint16_t c_dark,
+                 int a_max, float a_lit)
+{
+    if (by <= ty + 1.0f || w0 < 0.5f) {
+        return;
+    }
+    bx += s_fg_dx;
+    tx += s_fg_dx;
+    by += s_fg_dy;
+    ty += s_fg_dy;
+    int y0 = (int)floorf(ty);
+    int y1 = (int)ceilf(by);
+    if (y0 < 0) {
+        y0 = 0;
+    }
+    if (y1 > TS_H - 1) {
+        y1 = TS_H - 1;
+    }
+    if (y0 > y1) {
+        return;
+    }
+    int minx = TS_W, maxx = -1;
+    for (int y = y0; y <= y1; y++) {
+        float u = (by - (float)y) / (by - ty);
+        if (u < 0.0f || u > 1.0f) {
+            continue;
+        }
+        float cx = bx + (tx - bx) * u;
+        float ht = 1.0f - u;
+        float hw = w0 * sqrtf(ht) * (0.55f + 0.45f * ht); /* ≈ (1-u)^0.7，避免 powf */
+        if (hw < 0.2f) {
+            continue;
+        }
+        int xa = (int)floorf(cx - hw);
+        int xb = (int)ceilf(cx + hw);
+        if (xa < 0) {
+            xa = 0;
+        }
+        if (xb > TS_W - 1) {
+            xb = TS_W - 1;
+        }
+        if (xa > xb) {
+            continue;
+        }
+        if (xa < minx) {
+            minx = xa;
+        }
+        if (xb > maxx) {
+            maxx = xb;
+        }
+        uint16_t *row = &ts_fb[(size_t)y * TS_W];
+        for (int x = xa; x <= xb; x++) {
+            float dx = (float)x - cx;
+            float ad = fabsf(dx);
+            if (ad > hw) {
+                continue;
+            }
+            float e = (hw - ad) * 0.625f;
+            if (e > 1.0f) {
+                e = 1.0f;
+            }
+            int lit = dx < 0.0f;
+            uint16_t col = lit ? c_lit : c_dark;
+            float af = lit ? ((float)a_max * a_lit * (1.0f - 0.35f * u))
+                           : ((float)a_max * (0.95f - 0.30f * u));
+            fg_blend(row, x, col, (int)(af * e));
+        }
+    }
+    if (maxx >= minx) {
+        fx_dirty(minx - 1, y0, maxx - minx + 3, y1 - y0 + 1);
+    }
+}
+
+static inline float fg_bez_y(float y0, float y1, float y2, float u)
+{
+    float v = 1.0f - u;
+    return v * v * y0 + 2.0f * v * u * y1 + u * u * y2;
+}
+
+/* 二次贝塞尔细长条（芦苇/枝条/珊瑚臂）：y 单调，按行扫描；w0→w1 粗细、a0→a1 透明度；
+ * wave·u^1.5·sin(freq·t+phase-2u) 横向摆动；rim>0 左侧受光细边 */
+void ts_fg_ribbon(float x0, float y0, float x1, float y1, float x2, float y2, float w0, float w1,
+                  uint16_t col, int a0, int a1, float wave, float freq, float phase, float rim, uint16_t rimc)
+{
+    x0 += s_fg_dx;
+    x1 += s_fg_dx;
+    x2 += s_fg_dx;
+    y0 += s_fg_dy;
+    y1 += s_fg_dy;
+    y2 += s_fg_dy;
+    if (fabsf(y2 - y0) < 2.0f) {
+        return;
+    }
+    int inc = (y2 > y0);
+    float ytop = (y0 < y2) ? y0 : y2;
+    float ybot = (y0 < y2) ? y2 : y0;
+    int ya = (int)ceilf(ytop);
+    int yb = (int)floorf(ybot);
+    if (ya < 0) {
+        ya = 0;
+    }
+    if (yb > TS_H - 1) {
+        yb = TS_H - 1;
+    }
+    if (ya > yb) {
+        return;
+    }
+    /* 斜段横向加宽（保持法向粗细）：用弦斜率近似 */
+    float slope = fabsf(x2 - x0) / (fabsf(y2 - y0) + 1e-3f);
+    float slant = sqrtf(1.0f + slope * slope);
+    if (slant > 1.6f) {
+        slant = 1.6f;
+    }
+    int minx = TS_W, maxx = -1;
+    for (int y = ya; y <= yb; y++) {
+        float target = (float)y + 0.5f;
+        float lo = 0.0f, hi = 1.0f;
+        for (int it = 0; it < 9; it++) {
+            float mid = 0.5f * (lo + hi);
+            float ym = fg_bez_y(y0, y1, y2, mid);
+            if (inc ? (ym < target) : (ym > target)) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        float u = 0.5f * (lo + hi);
+        float v = 1.0f - u;
+        float cx = v * v * x0 + 2.0f * v * u * x1 + u * u * x2 +
+                   wave * u * sqrtf(u) * fg_fsin(freq * ts_t + phase - 2.0f * u);
+        float hw = 0.5f * (w0 + (w1 - w0) * u) * slant;
+        if (hw < 0.15f) {
+            continue;
+        }
+        int a_row = (int)((float)a0 + (float)(a1 - a0) * u);
+        int xa = (int)floorf(cx - hw);
+        int xb = (int)ceilf(cx + hw);
+        if (xa < 0) {
+            xa = 0;
+        }
+        if (xb > TS_W - 1) {
+            xb = TS_W - 1;
+        }
+        if (xa > xb) {
+            continue;
+        }
+        if (xa < minx) {
+            minx = xa;
+        }
+        if (xb > maxx) {
+            maxx = xb;
+        }
+        uint16_t *row = &ts_fb[(size_t)y * TS_W];
+        for (int x = xa; x <= xb; x++) {
+            float dx = (float)x - cx;
+            float ad = fabsf(dx);
+            float e = (hw - ad) * 0.833f; /* 柔边 1.2px */
+            if (e <= 0.0f) {
+                continue;
+            }
+            if (e > 1.0f) {
+                e = 1.0f;
+            }
+            fg_blend(row, x, col, (int)((float)a_row * e));
+            if (rim > 0.0f && dx <= -hw + 1.8f) {
+                float rw = (-hw + 1.8f - dx) * 0.55f;
+                if (rw > 1.0f) {
+                    rw = 1.0f;
+                }
+                rw = rw * 0.55f + 0.45f * e;
+                fg_blend(row, x, rimc, (int)((float)a_row * rim * rw));
+            }
+        }
+    }
+    if (maxx >= minx) {
+        fx_dirty(minx - 1, ya, maxx - minx + 3, yb - ya + 1);
+    }
+}
+
+/* 旋转软边椭圆（叶片/珊瑚尖端）：中心 alpha=a，边缘 1.2px 渐隐 */
+void ts_fg_blob(float cx, float cy, float rx, float ry, float ang, uint16_t col, int a)
+{
+    if (rx < 0.5f || ry < 0.5f) {
+        return;
+    }
+    cx += s_fg_dx;
+    cy += s_fg_dy;
+    float ca = cosf(ang), sa = sinf(ang);
+    float ex = rx * fabsf(ca) + ry * fabsf(sa) + 2.0f;
+    float ey = rx * fabsf(sa) + ry * fabsf(ca) + 2.0f;
+    int xa = (int)floorf(cx - ex);
+    int xb = (int)ceilf(cx + ex);
+    int ya = (int)floorf(cy - ey);
+    int yb = (int)ceilf(cy + ey);
+    if (xb < 0 || yb < 0 || xa > TS_W - 1 || ya > TS_H - 1) {
+        return;
+    }
+    if (xa < 0) {
+        xa = 0;
+    }
+    if (xb > TS_W - 1) {
+        xb = TS_W - 1;
+    }
+    if (ya < 0) {
+        ya = 0;
+    }
+    if (yb > TS_H - 1) {
+        yb = TS_H - 1;
+    }
+    float minr = (rx < ry) ? rx : ry;
+    float inv_rx = 1.0f / (rx * rx);
+    float inv_ry = 1.0f / (ry * ry);
+    for (int y = ya; y <= yb; y++) {
+        uint16_t *row = &ts_fb[(size_t)y * TS_W];
+        float dy = (float)y - cy;
+        for (int x = xa; x <= xb; x++) {
+            float dx = (float)x - cx;
+            float lx = dx * ca + dy * sa;
+            float ly = -dx * sa + dy * ca;
+            float q = lx * lx * inv_rx + ly * ly * inv_ry;
+            if (q >= 1.0f) {
+                continue;
+            }
+            float e = (1.0f - q) * minr * 0.4167f; /* (1-q)·minr/2 ≈ 到边缘距离，再 /1.2 */
+            if (e > 1.0f) {
+                e = 1.0f;
+            }
+            fg_blend(row, x, col, (int)((float)a * e));
+        }
+    }
+    fx_dirty(xa, ya, xb - xa + 1, yb - ya + 1);
+}
+
+/* ---------- 顶部水面波光带：透视排布（上密下疏、上窄下宽）的波状亮带 ---------- */
+static void draw_ripples(int b256)
+{
+    int strength = s_theme ? s_theme->ripple : 0;
+    if (strength <= 0) {
+        return;
+    }
+    float bf = (float)b256 / 256.0f;
+    int S = (int)((float)strength * (0.55f + 0.45f * bf)); /* 0..100 */
+    if (S <= 0) {
+        return;
+    }
+    for (int k = 0; k < 3; k++) {
+        float yk = 12.0f + 4.2f * (float)k + 3.2f * (float)k * (float)k;
+        float hw = 24.0f + 20.0f * (float)k;
+        float amp = 1.7f + 0.40f * (float)k;
+        float kf = 0.056f - 0.008f * (float)k;
+        float sp = 0.68f + 0.14f * (float)k;
+        float ph = (float)k * 1.7f;
+        float th = 1.15f + 0.30f * (float)k;
+        float th2q = th * th * 3.24f;
+        float fade = (1.0f - 0.13f * (float)k) * (float)S * (256.0f / 100.0f);
+        int xa = (int)(180.0f - hw);
+        int xb = (int)(180.0f + hw);
+        if (xa < 0) {
+            xa = 0;
+        }
+        if (xb > TS_W - 1) {
+            xb = TS_W - 1;
+        }
+        int rmax = (int)ceilf(th * 1.8f);
+        int minx = TS_W, maxx = -1, miny = TS_H, maxy = -1;
+        for (int x = xa; x <= xb; x++) {
+            float u = ((float)x - 180.0f) / hw;
+            float v = 1.0f - u * u;
+            if (v <= 0.0f) {
+                continue;
+            }
+            float win = sqrtf(v) * (0.72f + 0.28f * v); /* ≈ v^0.65，避免 powf */
+            float yy = yk + amp * fg_fsin((float)x * kf + ts_t * sp + ph)
+                       + 0.45f * amp * fg_fsin((float)x * kf * 2.3f - ts_t * sp * 0.7f + ph * 2.1f)
+                       + 2.6f * u * u;
+            float a_col = win * fade;
+            int py0 = (int)lroundf(yy);
+            for (int dy = -rmax; dy <= rmax; dy++) {
+                int py = py0 + dy;
+                if (py < 0 || py > TS_H - 1) {
+                    continue;
+                }
+                float dyf = (float)py - yy;
+                float wgt = 1.0f - (dyf * dyf) / th2q;
+                if (wgt <= 0.0f) {
+                    continue;
+                }
+                int ddx = x - 180;
+                int ddy = py - 180;
+                if (ddx * ddx + ddy * ddy > 176 * 176) {
+                    continue;
+                }
+                int a = (int)(a_col * wgt);
+                if (a <= 1) {
+                    continue;
+                }
+                uint16_t *row = &ts_fb[(size_t)py * TS_W];
+                uint16_t c = row[x];
+                int r = (int)((c >> 11) & 0x1F) + ((a * 2) >> 8);
+                int g = (int)((c >> 5) & 0x3F) + ((a * 7) >> 8);
+                int b = (int)(c & 0x1F) + ((a * 3) >> 8);
+                if (r > 31) {
+                    r = 31;
+                }
+                if (g > 63) {
+                    g = 63;
+                }
+                if (b > 31) {
+                    b = 31;
+                }
+                row[x] = (uint16_t)((r << 11) | (g << 5) | b);
+                if (x < minx) {
+                    minx = x;
+                }
+                if (x > maxx) {
+                    maxx = x;
+                }
+                if (py < miny) {
+                    miny = py;
+                }
+                if (py > maxy) {
+                    maxy = py;
+                }
+            }
+        }
+        if (maxx >= minx) {
+            fx_dirty(minx - 1, miny - 1, maxx - minx + 3, maxy - miny + 3);
         }
     }
 }
@@ -1150,6 +1714,15 @@ static void apply_theme(int idx)
     s_nfish = 0;
     s_theme_idx = idx;
     s_theme = k_themes[idx];
+    /* 慢层状态复位：主题切换后整屏重建，前景/波光重新起算 */
+    s_fg_last.n = 0;
+    s_rip_last.n = 0;
+    s_fg_pushed.n = 0;
+    s_rip_pushed.n = 0;
+    s_fg_have = false;
+    s_rip_have = false;
+    s_fg_acc = 0.0f;
+    s_rip_acc = 0.0f;
     if (s_theme->init) {
         s_theme->init();
     }
@@ -1372,6 +1945,8 @@ void ts_get_stats(ts_stats_t *out)
     out->p_bubbles = s_phase_ms[PH_BUBBLES];
     out->p_fish = s_phase_ms[PH_FISH];
     out->p_bg = s_phase_ms[PH_BG];
+    out->p_ripple = s_phase_ms[PH_RIPPLE];
+    out->p_fg = s_phase_ms[PH_FG];
     out->bg_builds = s_bg_builds;
     out->theme_idx = s_theme_idx;
     strncpy(out->theme, s_theme ? s_theme->id : "?", sizeof(out->theme) - 1);
@@ -1425,6 +2000,9 @@ void ts_step(float dt)
     /* 虚拟相机缓慢漂移：鱼/气泡/光斑/微粒按深度产生视差，整个水体有体积感 */
     ts_cam_x = 4.6f * ts_wsinf(ts_t * 0.31f) + 1.6f * ts_wsinf(ts_t * 0.73f + 1.3f);
     ts_cam_y = 3.2f * ts_wsinf(ts_t * 0.24f + 0.6f);
+    /* 近景视差：比最近处鱼（par≈1.6）更大，前景相对鱼群反向错动 */
+    s_fg_dx = ts_cam_x * 1.6f;
+    s_fg_dy = ts_cam_y * 1.1f;
     s_tod += sim_dt / s_day_sec;
     if (s_tod >= 1.0f) {
         s_tod -= floorf(s_tod);
@@ -1459,6 +2037,9 @@ void ts_step(float dt)
             restore_rect(&s_prev[i]);
         }
     }
+    /* 慢层（前景/波光）上帧画过的范围静默还原到静态层，再让鱼/气泡/前景按序重画 */
+    slow_restore(&s_fg_last);
+    slow_restore(&s_rip_last);
     s_ncur = 0;
     s_overflow = false;
     int64_t t_rs1 = esp_timer_get_time();
@@ -1470,6 +2051,23 @@ void ts_step(float dt)
     }
     int64_t t_wd1 = esp_timer_get_time();
     draw_caustic(b256);
+    s_slow.n = 0;
+    int64_t t_rp0 = esp_timer_get_time();
+    draw_ripples(b256);
+    if (s_theme->ripple > 0 && s_slow.n > 0) {
+        s_rip_last = s_slow;
+        s_rip_acc += sim_dt;
+        if (!s_rip_have || s_rip_acc >= 0.13f) {
+            s_rip_acc = 0.0f;
+            slow_push(&s_rip_pushed, &s_rip_have, &s_slow);
+        }
+    } else {
+        s_rip_last.n = 0;
+        s_rip_acc = 0.0f;
+        s_rip_have = false;
+    }
+    int64_t t_rp1 = esp_timer_get_time();
+    s_acc_t[PH_RIPPLE] += t_rp1 - t_rp0;
     draw_bubbles(sim_dt, b256);
     draw_motes(false, sim_dt, b256);
     int64_t t_bb1 = esp_timer_get_time();
@@ -1487,7 +2085,8 @@ void ts_step(float dt)
     for (int i = 1; i < s_nfish; i++) {
         int v = order[i];
         int j = i - 1;
-        while (j >= 0 && s_fish[order[j]].zk > s_fish[v].zk) {
+        float dv = fish_sort_depth(&s_fish[v]);
+        while (j >= 0 && fish_sort_depth(&s_fish[order[j]]) > dv) {
             order[j + 1] = order[j];
             j--;
         }
@@ -1497,10 +2096,29 @@ void ts_step(float dt)
         fish_step_and_draw(&s_fish[order[i]], sim_dt, b256);
     }
     draw_motes(true, sim_dt, b256);
+    /* 前景遮挡层：水草/珊瑚/冰棱/芦苇剪影，盖在鱼与微粒之上；慢速节流标脏 */
+    int64_t t_fg0 = esp_timer_get_time();
+    if (s_theme->draw_fg) {
+        s_slow.n = 0;
+        s_theme->draw_fg(b256);
+        s_fg_last = s_slow;
+        if (s_slow.n > 0) {
+            s_fg_acc += sim_dt;
+            if (!s_fg_have || s_fg_acc >= 0.26f) {
+                s_fg_acc = 0.0f;
+                slow_push(&s_fg_pushed, &s_fg_have, &s_slow);
+            }
+        }
+    } else {
+        s_fg_last.n = 0;
+        s_fg_acc = 0.0f;
+        s_fg_have = false;
+    }
     int64_t t_fs1 = esp_timer_get_time();
     s_acc_t[PH_WEEDS] += t_wd1 - t_rs1;
     s_acc_t[PH_BUBBLES] += t_bb1 - t_wd1;
-    s_acc_t[PH_FISH] += t_fs1 - t_bb1;
+    s_acc_t[PH_FISH] += t_fg0 - t_bb1;
+    s_acc_t[PH_FG] += t_fs1 - t_fg0;
 
     if (s_overflow) {
         s_full = true; /* 动态矩形过多：下帧整屏重建，保证正确 */

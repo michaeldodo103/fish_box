@@ -139,6 +139,38 @@ static void caribbean_build_bg(int lvl)
     }
 }
 
+/* M3.10 前景遮挡：左下鹿角珊瑚剪影（深靛紫 + 受光边）+ 右下深蓝海草叶丛 */
+static void caribbean_arm(float x0, float y0, float x1, float y1, float x2, float y2, float w0, float w1,
+                          int a0, int a1, float ph, int dk, uint16_t col, uint16_t rim)
+{
+    ts_fg_ribbon(x0, y0, x1, y1, x2, y2, w0, w1, col, a0 * dk / 100, a1 * dk / 100, 1.0f, 1.1f, ph, 0.42f, rim);
+    ts_fg_blob(x2, y2, w1 * 0.52f, w1 * 0.52f, 0.0f, col, a1 * dk / 100);
+}
+
+static void caribbean_draw_fg(int b256)
+{
+    int dk = 82 + (b256 * 18) / 256;
+    uint16_t col = ts_dim565(ts_rgb565i(20, 12, 52), b256);
+    uint16_t rim = ts_dim565(ts_rgb565i(110, 84, 156), b256);
+    /* 主干 */
+    caribbean_arm(56.0f, 338.0f, 62.0f, 308.0f, 64.0f, 288.0f, 12.0f, 9.5f, 236, 224, 0.2f, dk, col, rim);
+    /* 左臂 */
+    caribbean_arm(64.0f, 290.0f, 46.0f, 282.0f, 40.0f, 258.0f, 9.5f, 6.5f, 226, 214, 0.4f, dk, col, rim);
+    caribbean_arm(40.0f, 260.0f, 33.0f, 249.0f, 37.0f, 234.0f, 6.5f, 4.4f, 222, 208, 1.1f, dk, col, rim);
+    /* 中臂 */
+    caribbean_arm(64.0f, 288.0f, 62.0f, 262.0f, 66.0f, 236.0f, 9.5f, 6.2f, 228, 214, 2.4f, dk, col, rim);
+    caribbean_arm(66.0f, 238.0f, 59.0f, 225.0f, 62.0f, 212.0f, 6.2f, 4.0f, 222, 206, 2.9f, dk, col, rim);
+    /* 右臂 */
+    caribbean_arm(66.0f, 290.0f, 84.0f, 284.0f, 90.0f, 262.0f, 9.5f, 6.2f, 226, 212, 0.8f, dk, col, rim);
+    caribbean_arm(90.0f, 264.0f, 99.0f, 253.0f, 95.0f, 237.0f, 6.2f, 4.0f, 220, 204, 1.5f, dk, col, rim);
+    /* 右下角深蓝海草叶丛 */
+    uint16_t g0 = ts_dim565(ts_rgb565i(14, 22, 62), b256);
+    uint16_t g1 = ts_dim565(ts_rgb565i(40, 66, 128), b256);
+    uint16_t grim = ts_dim565(ts_rgb565i(88, 130, 190), b256);
+    ts_fg_blade(304.0f, 332.0f, 88.0f, 5.2f, -13.0f, 4.0f, 0.9f, 0.4f, 2.4f, g0, g1, 218 * dk / 100, 0.30f, grim);
+    ts_fg_blade(317.0f, 332.0f, 68.0f, 4.8f, -8.0f, 4.0f, 0.9f, 1.8f, 2.4f, g0, g1, 212 * dk / 100, 0.28f, grim);
+}
+
 const theme_desc_t k_theme_caribbean = {
     .id = "caribbean",
     .name = "加勒比",
@@ -163,4 +195,6 @@ const theme_desc_t k_theme_caribbean = {
     .glass = 85,
     .caustic = 80,
     .rays = 55,
+    .draw_fg = caribbean_draw_fg,
+    .ripple = 88,
 };
