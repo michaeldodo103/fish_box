@@ -158,4 +158,9 @@ const theme_desc_t k_theme_caribbean = {
     .fish_ymax = 286.0f,
     .fish_zone = k_caribbean_zone,
     .fish_zone_n = (int)(sizeof(k_caribbean_zone) / sizeof(k_caribbean_zone[0]) / 2),
+    /* 立体感：湛蓝海水雾、强舷窗暗角与焦散、顶光光柱 */
+    .fog = TS_RGB(32, 126, 186),
+    .glass = 85,
+    .caustic = 80,
+    .rays = 55,
 };

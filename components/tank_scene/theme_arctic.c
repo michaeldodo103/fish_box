@@ -163,4 +163,9 @@ const theme_desc_t k_theme_arctic = {
     .fish_ymax = 290.0f,
     .fish_zone = k_arctic_zone,
     .fish_zone_n = (int)(sizeof(k_arctic_zone) / sizeof(k_arctic_zone[0]) / 2),
+    /* 立体感：冰冷蓝雾、强舷窗暗角、中等焦散与顶光光柱 */
+    .fog = TS_RGB(112, 170, 208),
+    .glass = 85,
+    .caustic = 46,
+    .rays = 50,
 };

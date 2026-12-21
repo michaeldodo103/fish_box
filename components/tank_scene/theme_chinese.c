@@ -336,4 +336,9 @@ const theme_desc_t k_theme_chinese = {
     .fish_ymax = 302.0f,
     .fish_zone = k_chinese_zone,
     .fish_zone_n = (int)(sizeof(k_chinese_zone) / sizeof(k_chinese_zone[0]) / 2),
+    /* 立体感：淡墨水雾（远鱼融入雾里）、轻舷窗、水面少量光斑；水墨画不烘焙光柱 */
+    .fog = TS_RGB(168, 178, 170),
+    .glass = 32,
+    .caustic = 20,
+    .rays = 0,
 };

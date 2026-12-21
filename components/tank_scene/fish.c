@@ -13,6 +13,61 @@ static const char *TAG = "tank_fish";
 #define FISH_VP_X 180.0f
 #define FISH_VP_Y 170.0f
 
+/* 深度范围（远→近）：zk 越小越远；M3.9 起扩大纵深并叠加雾化/暗角 */
+#define FISH_ZMIN 0.68f
+#define FISH_ZMAX 1.16f
+
+/* 屏幕投影：透视缩放 + 虚拟相机漂移视差（近鱼视差更大 → 立体纵深） */
+static inline void fish_project(const fish_t *f, float *ox, float *oy)
+{
+    float s = f->zk;
+    float par = 0.30f + (s - FISH_ZMIN) * 2.2f;
+    *ox = FISH_VP_X + (f->x - FISH_VP_X) * s + ts_cam_x * par;
+    *oy = FISH_VP_Y + (f->y - FISH_VP_Y) * s + ts_cam_y * par;
+}
+
+/* 深度着色：远鱼向水体雾色混合 + 远暗近亮；每像素仅一次乘加通道（与旧 dim 同开销）
+ * out = (c * (256-fq) + fog * fq) * b / 65536 */
+typedef struct {
+    int rk, gk, bk;
+    int ra, ga, ba;
+} fish_shade_t;
+
+static void fish_shade_make(const fish_t *f, int b256, fish_shade_t *sh)
+{
+    float zn = (f->zk - FISH_ZMIN) / (FISH_ZMAX - FISH_ZMIN);
+    if (zn < 0.0f) {
+        zn = 0.0f;
+    } else if (zn > 1.0f) {
+        zn = 1.0f;
+    }
+    float gz = 1.0f - zn;
+    int fq = (int)(gz * gz * 80.0f) + 1; /* 远鱼最多约 31% 雾，近鱼几乎无雾 */
+    int b = (b256 * (80 + (int)(zn * 20.0f))) / 100; /* 0.80..1.0 */
+    if (b < 8) {
+        b = 8;
+    }
+    uint16_t fog = ts_fog;
+    int fr = (int)((fog >> 11) & 0x1F);
+    int fg = (int)((fog >> 5) & 0x3F);
+    int fb = (int)(fog & 0x1F);
+    int kk = (256 - fq) * b;
+    sh->rk = kk;
+    sh->gk = kk;
+    sh->bk = kk;
+    sh->ra = fr * fq * b;
+    sh->ga = fg * fq * b;
+    sh->ba = fb * fq * b;
+}
+
+static inline uint16_t fish_shade(const fish_shade_t *sh, uint16_t c)
+{
+    uint32_t r = (((uint32_t)((c >> 11) & 0x1F) * (uint32_t)sh->rk) + (uint32_t)sh->ra) >> 16;
+    uint32_t g = (((uint32_t)((c >> 5) & 0x3F) * (uint32_t)sh->gk) + (uint32_t)sh->ga) >> 16;
+    uint32_t bl = (((uint32_t)(c & 0x1F) * (uint32_t)sh->bk) + (uint32_t)sh->ba) >> 16;
+    return (uint16_t)((r << 11) | (g << 5) | bl);
+}
+
 /* 每种鱼形的运动 / 形变参数 */
 typedef struct {
     float bend_k;      /* 脊柱波沿体长总相位（越大波长越短） */
@@ -889,7 +944,7 @@ void fish_init(fish_t *f, const fish_spec_t *sp, int idx)
     f->y_lo = sp->y_lo;
     f->y_hi = (sp->y_hi > sp->y_lo) ? sp->y_hi : sp->y_lo;
     /* 深度分层：黄金分割错开每条鱼的基准远近，避免鱼多时全挤在同一平面 */
-    f->z_base = 0.78f + 0.30f * fmodf((float)idx * 0.618034f + 0.17f, 1.0f);
+    f->z_base = 0.74f + 0.36f * fmodf((float)idx * 0.618034f + 0.17f, 1.0f);
     f->zk = f->z_base;
     f->zt = f->z_base;
     f->phase = ts_frand() * 2.0f * TS_PI;
@@ -996,21 +1051,6 @@ void fish_free(fish_t *f)
     f->ready = 0;
 }
 
-/* 局部内联调暗：避免内层逐像素跨文件调用 ts_dim565 */
-static inline uint16_t fish_dim(uint16_t c, int b)
-{
-    if (b >= 256) {
-        return c;
-    }
-    if (b < 8) {
-        b = 8;
-    }
-    uint32_t r = (uint32_t)((c >> 11) & 0x1F) * (uint32_t)b >> 8;
-    uint32_t g = (uint32_t)((c >> 5) & 0x3F) * (uint32_t)b >> 8;
-    uint32_t bl = (uint32_t)(c & 0x1F) * (uint32_t)b >> 8;
-    return (uint16_t)((r << 11) | (g << 5) | bl);
-}
-
 /* ---------- 水母触须表：u=伞缘位置(-1..1)、lenf=占可用垂长比例、amp=摆幅(局部px)、ph=相位、thick=口腕 ---------- */
 typedef struct {
     float u;
@@ -1042,8 +1082,8 @@ static void draw_jelly(fish_t *f, int b256)
     float pl = ts_wsinf(f->phase);
     float sx = s * (1.0f + 0.085f * pl);
     float sy = s * (1.0f - 0.060f * pl);
-    float Cx = FISH_VP_X + (f->x - FISH_VP_X) * s;
-    float Cy = FISH_VP_Y + (f->y - FISH_VP_Y) * s;
+    float Cx, Cy;
+    fish_project(f, &Cx, &Cy);
     float rx = (float)w * J_RX;
     float ry = (float)h * J_RY;
     float fcx = f->cx;
@@ -1075,14 +1115,8 @@ static void draw_jelly(fish_t *f, int b256)
     if (xa > xb || ya > yb) {
         return;
     }
-    int zf = (int)((s - 0.82f) * 416.0f);
-    if (zf < 0) {
-        zf = 0;
-    }
-    if (zf > 100) {
-        zf = 100;
-    }
-    int b_eff = (b256 * (84 + zf * 16 / 100)) / 100;
+    fish_shade_t sh;
+    fish_shade_make(f, b256, &sh);
 
     /* 1) 口腕 / 触须：根在伞缘内侧（被伞盖遮住），横向随行波摆动；游动时整体拖尾前倾 */
     float lean = -f->vx * 0.06f;
@@ -1113,7 +1147,7 @@ static void draw_jelly(fish_t *f, int b256)
             continue;
         }
         float wph = f->phase * 1.5f + tt->ph;
-        uint16_t col = fish_dim(tt->thick ? f->belly : f->fin, b_eff);
+        uint16_t col = fish_shade(&sh, tt->thick ? f->belly : f->fin);
         float amp = tt->amp * (tt->thick ? 0.70f : 1.0f) * sx;
         for (int py = r0; py <= r1; py++) {
             float t = ((float)py - root_y) / len_s;
@@ -1160,7 +1194,7 @@ static void draw_jelly(fish_t *f, int b256)
             }
             uint16_t c = sp[col];
             if (c) {
-                dst[px] = fish_dim(c, b_eff);
+                dst[px] = fish_shade(&sh, c);
             }
         }
     }
@@ -1199,8 +1233,8 @@ static void draw_fish_body(fish_t *f, int b256)
     float hy = sp;
     float dxn = -(float)facing * sp; /* 鱼腹方向（单位向量） */
     float dyn = cp;
-    float Cx = FISH_VP_X + (f->x - FISH_VP_X) * s;
-    float Cy = FISH_VP_Y + (f->y - FISH_VP_Y) * s;
+    float Cx, Cy;
+    fish_project(f, &Cx, &Cy);
 
     /* 脊柱行波：头端几乎不摆，越靠尾摆幅越大；Q8 定点查表 */
     float amp = (float)h * m->bend_amp * (0.55f + 0.50f * f->thrust);
@@ -1255,14 +1289,8 @@ static void draw_fish_body(fish_t *f, int b256)
     float dya = (float)ya - Cy;
     int32_t lx_row = (int32_t)((dxa * hx + dya * hy) * inv_body * 65536.0f);
     int32_t ly_row = (int32_t)((dxa * dxn + dya * dyn) * inv_down * 65536.0f);
-    int zf = (int)((s - 0.82f) * 416.0f);
-    if (zf < 0) {
-        zf = 0;
-    }
-    if (zf > 100) {
-        zf = 100;
-    }
-    int b_eff = (b256 * (84 + zf * 16 / 100)) / 100; /* 远鱼略暗：0.84..1.00 */
+    fish_shade_t sh;
+    fish_shade_make(f, b256, &sh);
     for (int py = ya; py <= yb; py++) {
         uint16_t *dst = &ts_fb[(size_t)py * TS_W];
         int32_t lxq = lx_row;
@@ -1274,7 +1302,7 @@ static void draw_fish_body(fish_t *f, int b256)
                 if ((unsigned)row < (unsigned)h) {
                     uint16_t c = spr[(size_t)row * w + col];
                     if (c) {
-                        dst[px] = fish_dim(c, b_eff);
+                        dst[px] = fish_shade(&sh, c);
                     }
                 }
             }
@@ -1283,6 +1311,86 @@ static void draw_fish_body(fish_t *f, int b256)
         }
         lx_row += B_q;
         ly_row += D_q;
+    }
+}
+
+/* 鱼体投影：椭圆软阴影（顶光从左上来，影子落在鱼身下方略偏右）
+ * 远处小/淡、近处大/实；水母半透明，影子更淡。须在所有鱼之前绘制。 */
+void fish_draw_shadow(const fish_t *f)
+{
+    if (!f->spr_r) {
+        return;
+    }
+    float s = f->zk;
+    float Cx, Cy;
+    fish_project(f, &Cx, &Cy);
+    int jelly = (f->shape == FISH_SHAPE_JELLY);
+    float rx = (jelly ? 0.30f : 0.40f) * (float)f->w * s;
+    float ry = (jelly ? 0.14f : 0.26f) * (float)f->h * s + 1.2f;
+    if (rx < 2.0f) {
+        rx = 2.0f;
+    }
+    if (ry < 1.5f) {
+        ry = 1.5f;
+    }
+    float ox = Cx + (float)f->w * s * 0.06f;
+    float oy = Cy + (float)f->h * s * 0.34f + 2.0f;
+    int xa = (int)floorf(ox - rx);
+    int xb = (int)ceilf(ox + rx);
+    int ya = (int)floorf(oy - ry);
+    int yb = (int)ceilf(oy + ry);
+    if (xb < 0 || yb < 0 || xa > TS_W - 1 || ya > TS_H - 1) {
+        return;
+    }
+    ts_add_rect(xa - 1, ya - 1, xb - xa + 3, yb - ya + 3);
+    if (xa < 0) {
+        xa = 0;
+    }
+    if (xb > TS_W - 1) {
+        xb = TS_W - 1;
+    }
+    if (ya < 0) {
+        ya = 0;
+    }
+    if (yb > TS_H - 1) {
+        yb = TS_H - 1;
+    }
+    float zn = (s - FISH_ZMIN) / (FISH_ZMAX - FISH_ZMIN);
+    if (zn < 0.0f) {
+        zn = 0.0f;
+    } else if (zn > 1.0f) {
+        zn = 1.0f;
+    }
+    int amax = (int)(jelly ? (10.0f + 8.0f * zn) : (30.0f + 22.0f * zn)); /* 0..256 */
+    int qx = (int)(65536.0f / (rx * rx));
+    int qy = (int)(65536.0f / (ry * ry));
+    int oxi = (int)lroundf(ox);
+    int oyi = (int)lroundf(oy);
+    for (int py = ya; py <= yb; py++) {
+        int dy = py - oyi;
+        int qyb = (dy * dy * qy) >> 8;
+        if (qyb >= 256) {
+            continue;
+        }
+        uint16_t *row = &ts_fb[(size_t)py * TS_W];
+        for (int px = xa; px <= xb; px++) {
+            int dx = px - oxi;
+            int q = qyb + ((dx * dx * qx) >> 8);
+            if (q >= 256) {
+                continue;
+            }
+            int e = 256 - q;
+            int a = ((e * e) >> 8) * amax >> 8; /* 软边：中心最深，向外二次衰减 */
+            if (a <= 0) {
+                continue;
+            }
+            int m = 256 - a;
+            uint16_t c = row[px];
+            uint32_t r = ((uint32_t)((c >> 11) & 0x1F) * (uint32_t)m) >> 8;
+            uint32_t g = ((uint32_t)((c >> 5) & 0x3F) * (uint32_t)m) >> 8;
+            uint32_t bl = ((uint32_t)(c & 0x1F) * (uint32_t)m) >> 8;
+            row[px] = (uint16_t)((r << 11) | (g << 5) | bl);
+        }
     }
 }
 
@@ -1499,11 +1607,11 @@ void fish_step_and_draw(fish_t *f, float dt, int b256)
             /* 深度缓慢变化：远小近大 + 远鱼略暗 */
             f->z_timer -= dt;
             if (f->z_timer <= 0.0f) {
-                f->zt = f->z_base + (ts_frand() - 0.5f) * 0.10f; /* 在本鱼深度档附近缓慢起伏 */
-                if (f->zt < 0.72f) {
-                    f->zt = 0.72f;
-                } else if (f->zt > 1.10f) {
-                    f->zt = 1.10f;
+                f->zt = f->z_base + (ts_frand() - 0.5f) * 0.13f; /* 在本鱼深度档附近缓慢起伏 */
+                if (f->zt < FISH_ZMIN) {
+                    f->zt = FISH_ZMIN;
+                } else if (f->zt > FISH_ZMAX) {
+                    f->zt = FISH_ZMAX;
                 }
                 f->z_timer = 5.0f + ts_frand() * 9.0f;
             }

@@ -19,8 +19,8 @@ static uint16_t *s_fb;          /* PSRAM 整帧缓冲，小端 RGB565 */
 
 /* 脏矩形列表：逐对象记录，flush 时按 40 行带分组 + 横向合并，只推真正变动的像素。
  * 列表溢出则退化为整屏推送（保证正确性）。 */
-#define MAX_DIRTY   128
-#define MERGE_GAP   12   /* 同带内横向间隔 <= 12px 的区间合并成一次传输 */
+#define MAX_DIRTY   256
+#define MERGE_GAP   2   /* 同带内横向间隔 <= 2px 的区间合并成一次传输（过大反而扩大推送面积） */
 typedef struct {
     int16_t x0, y0, x1, y1; /* 闭区间 */
 } dirty_rect_t;

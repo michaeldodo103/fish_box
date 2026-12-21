@@ -530,3 +530,32 @@ cfg reset -> 复位重启 -> "nvs cfg: 5 key(s) loaded (theme=0 tod=0.420 day=60
 - 离线 60 s 统计：各主题鱼群 5%–95% 分位覆盖整片水域（北冰洋 x 109–250 / y 117–275，加勒比 x 118–262 / y 89–244，热带 x 61–293 / y 69–220，中式 x 121–223 / y 224–291，日式 x 118–181 / y 271–308）；大/中型鱼互相重叠时间占比 1–5%（旧版中式约 11%，日式 4 条群游小鱼不计）；无越界。
 - 编译 0 warning / 0 error；烧录 COM10 实测 fps：热带 60–63、中式 46、加勒比 62、日式 77、北冰洋 69–103。
 - 回归：`theme 0..4` 均正常启动（5/4/8/6/12 fish）；`feed` 4 颗 4 s 内吃完 eaten=4；`scare`、`pause on/off`、`key 0` 正常；无 W/E 日志。
+
+
+## 19. 立体感渲染（M3.9，2026-12-21）
+
+用户希望"鱼缸更立体、有 3D 效果"。ESP32-S3 无 GPU，不做真 3D 网格；用"烘焙体积光 + 透视/雾化 + 分层视差 + 投影 + 动态光纹"在 2D 帧缓冲上重建纵深，并控制在现有脏区/推屏预算内。
+
+### 19.1 实现
+
+- **主题参数**（`tank_theme.h`）：`theme_desc_t` 加 `fog`（雾色 RGB565）、`glass`（舷窗暗角/内壁高光 0–100）、`caustic`（动态焦散 0–100）、`rays`（静态光柱 0–100）。表值：热带 85/78/65、加勒比 85/80/55、北冰洋 85/46/50、中式 32/20/0、日式 30/22/0。
+- **静态层后处理**（`tank_scene.c`）：`fx_init()` 在 ts_init 生成 vig/rim/ray 三张 360×360 字节表（PSRAM 389 KB）；`bg_finish(lvl)` 在 `build_bg` 后逐像素叠加：圆舷窗暗角（r 112–180，`t²·64`，昼 85 约 −18%、夜间 ×1.2 系数）、内壁高光环（r 165.5–179.8 sin 带 × 左上 cos³ / 右下 cos⁶ 加权）、5 束顶光扇（上源 (180,−90)，k={−0.62,−0.34,−0.04,0.30,0.58}，宽随 y 增，按 y/330 衰减）。只在亮度档变化/切主题时执行。
+- **鱼体立体感**（`fish.c`）：
+  - `FISH_ZMIN/ZMAX=0.68/1.16`；`fish_project()` 统一透视 + 相机视差（`par=0.30+(s-ZMIN)·2.2`）；`draw_fish_body/draw_jelly` 与 `fish_draw_shadow` 共用；
+  - `fish_shade_t` 每鱼预计算 6 个整数：`K=(256−fq)·b`，`A=fog·fq·b`，逐像素 `out=(c·K+A)>>16`；`fq=80·(1−zn)²+1`，`b=b256·(80+20·zn)/100`；替换原 `fish_dim`，开销持平；
+  - `fish_draw_shadow()`：椭圆软阴影，rx `0.40w·s`（水母 0.30）、ry `0.26h·s+1.2`（水母 0.14），中心偏移 `(+0.06w·s, +0.34h·s+2)`，`amax=30+22·zn`（水母 10+8·zn）按 `(1−q)²` 衰减、逐通道压暗。
+- **动态层**（`tank_scene.c`）：
+  - 相机：`ts_cam_x = 4.6 sin(0.31t)+1.6 sin(0.73t+1.3)`，`ts_cam_y = 3.2 sin(0.24t+0.6)`（用 `ts_wsinf` 折回）；
+  - 焦散：3 个扁椭圆（rx 16–29，ry=0.40rx）在鱼域内 Lissajous 游走，加法混合（R×11/G×21/B×16 × A，A=caustic·(0.30+0.70bf)），s_fall 软衰减；
+  - 微粒：后 8（滤镜在鱼前）+ 前 5（画在鱼后，z>0.72 画 2×2）；位置漂移、出圈重生、闪烁；仅 `rays>0` 的水体主题绘制；
+  - 气泡：`z∈0.30–1.00` 决定 r/vy 与视差 `par=0.40+1.5z`；
+  - 顺序：植物 → 焦散 → 气泡 → 后景微粒 → 食物 → 全部鱼影 → 鱼（远→近）→ 前景微粒。
+- **性能**：`MAX_RECTS` 64→128、`MAX_DIRTY` 128→256、`MERGE_GAP` 12→2（小脏区不再被横向并成整带，省推屏像素）。焦距/光斑尺寸较首版缩小、微粒 19→13 颗以控脏区。
+- **预览**：`roster_gif.py` 新增 `FX` 表、`apply_static_fx`（numpy 复刻 vig/rim/ray + 圆外遮黑）、`make_caustic/make_motes/overlay_caustic/overlay_shadows/overlay_motes/compose_frame`；`fish_preview.py` 加 `shade565` 并在 `draw_fish/draw_jelly` 支持 `fog/fog_fq/bright`。
+
+### 19.2 验证
+
+- 编译 0 warning / 0 error；烧录 COM10。正午 5 次采样均值 fps：热带 46.7、中式 61.1、加勒比 51.5、日式 107.0、北冰洋 54.2（M3.8 同时段约 49/68/60/127/62，立体感增加约耗时 1–2 ms step + 2–3 ms flush）。
+- 实测 `tod` 连续改档：step 瞬时 10.9→13.8 ms（含静态层重建 + bg_finish），1 s 窗口 `bg≈1.2 ms/帧`，无卡死/异常。
+- 回归：`feed` 4 颗 4 s 内 eaten=4；`scare`、`pause on/off`、`key 0`、`theme 0..4` 全部正常；无 E/W/Guru/abort。
+- 设备最终停在 tropical 正午（theme 0、tod 0.5、rotate 600 on）。

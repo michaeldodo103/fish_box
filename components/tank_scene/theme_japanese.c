@@ -208,4 +208,9 @@ const theme_desc_t k_theme_japanese = {
     .fish_ymax = 312.0f,
     .fish_zone = k_japanese_zone,
     .fish_zone_n = (int)(sizeof(k_japanese_zone) / sizeof(k_japanese_zone[0]) / 2),
+    /* 立体感：庭园淡雾、轻舷窗、池面微光斑；不烘焙光柱 */
+    .fog = TS_RGB(182, 186, 170),
+    .glass = 30,
+    .caustic = 22,
+    .rays = 0,
 };

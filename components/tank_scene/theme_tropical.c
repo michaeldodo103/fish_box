@@ -194,4 +194,9 @@ const theme_desc_t k_theme_tropical = {
     .fish_ymax = 290.0f,
     .fish_zone = NULL,
     .fish_zone_n = 0,
+    /* 立体感：青绿水体雾、强舷窗暗角、明显焦散光斑与顶光光柱 */
+    .fog = TS_RGB(36, 122, 150),
+    .glass = 85,
+    .caustic = 78,
+    .rays = 65,
 };

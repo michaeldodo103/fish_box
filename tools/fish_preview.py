@@ -430,7 +430,21 @@ def mix8(d, s, a):
             d[2] + (((s[2] - d[2]) * a) >> 8))
 
 
-def draw_jelly(img, f, x, y, s=1.0, phase=0.0, b256=256, vx=0.0):
+def shade565(c, fog, fq, bright=100):
+    """与 fish.c fish_shade 一致：远鱼向雾色混合 + 远暗近亮（565 域）。"""
+    r = (c >> 11) & 31
+    g = (c >> 5) & 63
+    b = c & 31
+    fr = (fog >> 11) & 31
+    fg = (fog >> 5) & 63
+    fb = fog & 31
+    r = ((r * (256 - fq) + fr * fq) * bright) >> 16
+    g = ((g * (256 - fq) + fg * fq) * bright) >> 16
+    b = ((b * (256 - fq) + fb * fq) * bright) >> 16
+    return (r << 11) | (g << 5) | b
+
+
+def draw_jelly(img, f, x, y, s=1.0, phase=0.0, b256=256, vx=0.0, fog=None, fog_fq=0, bright=100):
     """水母：先画锚在伞缘上的口腕/触须，再画伞盖精灵（根部被伞盖遮住）。公式与 fish.c 一致。"""
     w, h = f.w, f.h
     pl = sin_n(phase)
@@ -458,7 +472,8 @@ def draw_jelly(img, f, x, y, s=1.0, phase=0.0, b256=256, vx=0.0):
         y0 = int(round(rls_y))
         y1 = int(math.floor(rls_y + len_s))
         wph = phase * 1.5 + ph
-        col = rgb565(dim(f.belly if thick else f.fin, b_eff))
+        base_c = f.belly if thick else f.fin
+        col = rgb565(shade565(base_c, fog, fog_fq, bright) if fog is not None else dim(base_c, b_eff))
         a_amp = amp * (0.70 if thick else 1.0) * sx
         for py in range(max(0, y0), min(IH - 1, y1) + 1):
             tt = (py - rls_y) / len_s
@@ -490,15 +505,15 @@ def draw_jelly(img, f, x, y, s=1.0, phase=0.0, b256=256, vx=0.0):
                 continue
             c = f.spr[row][col]
             if c:
-                pix[pxi, py] = rgb565(dim(c, b_eff))
+                pix[pxi, py] = rgb565(shade565(c, fog, fog_fq, bright) if fog is not None else dim(c, b_eff))
     return (xa, ya, xb, yb)
 
 
 def draw_fish(img, f, x, y, scale=1.0, pitch=0.0, phase=0.0, thrust=0.8, turn_pr=None,
-              turn_from=1, facing=1, b256=256, vx=0.0):
+              turn_from=1, facing=1, b256=256, vx=0.0, fog=None, fog_fq=0, bright=100):
     """把鱼画到 PIL Image（RGBA 直接 setpixel），返回 bbox。公式与 fish.c 对齐。"""
     if f.shape == 'jelly':
-        return draw_jelly(img, f, x, y, scale, phase, b256, vx)
+        return draw_jelly(img, f, x, y, scale, phase, b256, vx, fog=fog, fog_fq=fog_fq, bright=bright)
     w, h = f.w, f.h
     squash = 1.0
     if turn_pr is not None:
@@ -541,7 +556,7 @@ def draw_fish(img, f, x, y, scale=1.0, pitch=0.0, phase=0.0, thrust=0.8, turn_pr
             if not c:
                 continue
             # 预乘一点 alpha 让预览更接近屏上观感
-            pix[pxi, py] = rgb565(c)
+            pix[pxi, py] = rgb565(shade565(c, fog, fog_fq, bright) if fog is not None else c)
     return (x - hw, y - hh, x + hw, y + hh)
 
 

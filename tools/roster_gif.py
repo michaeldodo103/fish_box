@@ -7,6 +7,7 @@ import math, os, random, shutil, subprocess, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fish_preview import make_sprite, draw_fish, ts_rgb, sin_n, MOT, gradient_bg
 from PIL import Image, ImageDraw
+import numpy as np
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 OUT_DIR = os.path.join(ROOT, 'art_src', 'preview')
@@ -84,6 +85,192 @@ THEMES = {
             (19, 8, 32, R(246, 194, 110), R(255, 234, 184), R(250, 206, 126), R(255, 224, 154), 'slim', 'medaka', 0.10, 0.82),
         ]),
 }
+
+# M3.9 立体感参数（与各 theme_*.c 的 .fog/.glass/.caustic/.rays 一致）
+FX = {
+    'tropical':  dict(fog=(36, 122, 150),  glass=85, caustic=78, rays=65),
+    'chinese':   dict(fog=(168, 178, 170), glass=32, caustic=20, rays=0),
+    'caribbean': dict(fog=(32, 126, 186),  glass=85, caustic=80, rays=55),
+    'japanese':  dict(fog=(182, 186, 170), glass=30, caustic=22, rays=0),
+    'arctic':    dict(fog=(112, 170, 208), glass=85, caustic=46, rays=50),
+}
+FISH_ZMIN, FISH_ZMAX = 0.68, 1.16
+
+_STATIC_FX = None
+
+
+def _static_fx():
+    """复刻 tank_scene.c fx_init：舷窗暗角 / 内壁高光环 / 顶光光柱（360x360 查找表）。"""
+    global _STATIC_FX
+    if _STATIC_FX is not None:
+        return _STATIC_FX
+    yy, xx = np.mgrid[0:360, 0:360].astype(np.float32)
+    dx = xx + 0.5 - 180.0
+    dy = yy + 0.5 - 180.0
+    r = np.hypot(dx, dy)
+    inside = r <= 180.0
+    t = np.clip((r - 112.0) / 68.0, 0.0, 1.0)
+    vig = (t * t * 64.0).astype(np.float32)
+    vig[~inside] = 255.0
+    band = np.clip(np.sin(np.pi * (r - 165.5) / 14.3), 0.0, None) * (r > 165.5)
+    cang = np.cos(np.arctan2(dy, dx) + 2.356)
+    d1 = np.clip(cang, 0.0, None) ** 3
+    d2 = np.clip(-cang, 0.0, None) ** 6
+    rim = band * (0.62 * d1 + 0.20 * d2) * 255.0
+    fy = yy + 0.5 + 90.0
+    hw = 8.0 + 0.085 * fy
+    beams = (-0.62, -0.34, -0.04, 0.30, 0.58)
+    ssum = np.zeros_like(r)
+    for k in beams:
+        dd = np.abs(xx + 0.5 - (180.0 + k * fy)) / hw
+        q = np.clip(1.0 - dd, 0.0, None)
+        ssum += q * q
+    vf = np.clip(1.0 - yy / 330.0, 0.0, 1.0)
+    ray = np.clip(ssum, 0.0, 1.0) * vf * 255.0
+    _STATIC_FX = (vig, rim, ray, inside)
+    return _STATIC_FX
+
+
+def apply_static_fx(base, fx, bf=1.0):
+    """把舷窗暗角/内壁高光/顶光光柱烘焙进底图（对应 bg_finish，预览取白天 bf=1）。"""
+    vig, rim, ray, inside = _static_fx()
+    arr = np.asarray(base).astype(np.float32).copy()
+    glass, rays = fx['glass'], fx['rays']
+    if glass > 0:
+        vig_gain = glass * (0.85 + 0.35 * (1.0 - bf)) * 2.56
+        dark = vig * vig_gain / 256.0
+        mul = np.clip(256.0 - dark, 150.0, 256.0) / 256.0
+        arr *= mul[..., None]
+        h = rim / 256.0
+        rr = glass * 8.0 * (0.70 + 0.30 * bf) / 100.0
+        rg = glass * 14.0 * (0.70 + 0.30 * bf) / 100.0
+        rb = glass * 10.0 * (0.70 + 0.30 * bf) / 100.0
+        arr[..., 0] += h * rr * 8.2
+        arr[..., 1] += h * rg * 4.06
+        arr[..., 2] += h * rb * 8.2
+    if rays > 0:
+        q = ray / 256.0
+        rr = rays * 8.0 * (0.45 + 0.55 * bf) / 100.0
+        rg = rays * 15.0 * (0.45 + 0.55 * bf) / 100.0
+        rb = rays * 11.0 * (0.45 + 0.55 * bf) / 100.0
+        arr[..., 0] += q * rr * 8.2
+        arr[..., 1] += q * rg * 4.06
+        arr[..., 2] += q * rb * 8.2
+    arr[~inside] = 0.0  # 圆形屏：圆外全黑
+    return Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8))
+
+
+def make_caustic(th, seed):
+    rnd = random.Random(seed)
+    xmin, xmax, ymin, ymax = th['bbox']
+    blobs = []
+    for _ in range(3):
+        rx = 16 + rnd.randrange(14)
+        ry = max(6, rx * 40 // 100)
+        x0, x1 = xmin + rx + 6, xmax - rx - 6
+        if x1 < x0:
+            x0 = x1 = (xmin + xmax) * 0.5
+        y0, y1 = ymin + ry + 8, ymin + (ymax - ymin) * 0.78
+        if y1 < y0:
+            y1 = y0
+        blobs.append(dict(bx=x0 + rnd.random() * (x1 - x0), by=y0 + rnd.random() * (y1 - y0),
+                          ax=12 + rnd.random() * 20, ay=7 + rnd.random() * 12,
+                          w1=0.12 + rnd.random() * 0.16, w2=0.10 + rnd.random() * 0.14,
+                          ph=rnd.random() * 2 * math.pi, rx=rx, ry=ry))
+    return blobs
+
+
+def make_motes(seed):
+    rnd = random.Random(seed)
+    motes = []
+    for i in range(8 + 5):
+        for _ in range(8):
+            a = rnd.random() * 2 * math.pi
+            rr = math.sqrt(rnd.random()) * 148.0
+            x, y = 180 + math.cos(a) * rr, 180 + math.sin(a) * rr
+            if 36 < x < 324 and 34 < y < 326:
+                break
+        front = i >= 8
+        z = (0.55 + rnd.random() * 0.45) if front else (0.05 + rnd.random() * 0.40)
+        motes.append(dict(x=x, y=y, z=z, front=front, ph=rnd.random() * 2 * math.pi))
+    return motes
+
+
+def overlay_caustic(arr, blobs, fx, t):
+    A = fx['caustic']
+    if A <= 0:
+        return
+    H, W, _ = arr.shape
+    for b in blobs:
+        cx = b['bx'] + b['ax'] * math.sin(b['w1'] * t + b['ph'])
+        cy = b['by'] + b['ay'] * math.sin(b['w2'] * t + b['ph'] * 1.7)
+        rx, ry = b['rx'], b['ry']
+        cxi, cyi = int(round(cx)), int(round(cy))
+        xa, xb = max(0, cxi - rx), min(W - 1, cxi + rx)
+        ya, yb = max(0, cyi - ry), min(H - 1, cyi + ry)
+        if xa > xb or ya > yb:
+            continue
+        xs = np.arange(xa, xb + 1, dtype=np.float32) - cxi
+        ys = np.arange(ya, yb + 1, dtype=np.float32) - cyi
+        q = (xs[None, :] / rx) ** 2 + (ys[:, None] / ry) ** 2
+        w = np.clip(1.0 - q, 0.0, 1.0) ** 2 * 255.0
+        a = w * A / 256.0
+        reg = arr[ya:yb + 1, xa:xb + 1]
+        reg[..., 0] += a * 11 / 256.0 * 8.2
+        reg[..., 1] += a * 21 / 256.0 * 4.06
+        reg[..., 2] += a * 16 / 256.0 * 8.2
+
+
+def overlay_shadows(arr, states):
+    H, W, _ = arr.shape
+    for st in states:
+        f = st['f']
+        s = st['z']
+        cx = 180 + (st['x'] - 180) * s
+        cy = 170 + (st['y'] - 170) * s
+        jelly = f.shape == 'jelly'
+        rx = (0.30 if jelly else 0.40) * f.w * s
+        ry = (0.14 if jelly else 0.26) * f.h * s + 1.2
+        ox = cx + f.w * s * 0.06
+        oy = cy + f.h * s * 0.34 + 2.0
+        zn = min(1.0, max(0.0, (s - FISH_ZMIN) / (FISH_ZMAX - FISH_ZMIN)))
+        amax = (10 + 8 * zn) if jelly else (30 + 22 * zn)
+        xa = max(0, int(math.floor(ox - rx)))
+        xb = min(W - 1, int(math.ceil(ox + rx)))
+        ya = max(0, int(math.floor(oy - ry)))
+        yb = min(H - 1, int(math.ceil(oy + ry)))
+        if xa > xb or ya > yb:
+            continue
+        xs = (np.arange(xa, xb + 1, dtype=np.float32) - ox) / rx
+        ys = (np.arange(ya, yb + 1, dtype=np.float32) - oy) / ry
+        q = xs[None, :] ** 2 + ys[:, None] ** 2
+        e = np.clip(1.0 - q, 0.0, 1.0)
+        a = (e * e) * (amax / 256.0)
+        arr[ya:yb + 1, xa:xb + 1] *= (1.0 - a[..., None])
+
+
+def overlay_motes(arr, motes, front, t):
+    if front is None:
+        return
+    H, W, _ = arr.shape
+    for m in motes:
+        if m['front'] != front:
+            continue
+        x = int(round(m['x'] + 4.0 * math.sin(0.31 * t + m['ph'])))
+        y = int(round(m['y'] + 3.0 * math.sin(0.23 * t + m['ph'] * 1.3)))
+        if x < 2 or x >= W - 2 or y < 2 or y >= H - 2:
+            continue
+        tw = 0.55 + 0.45 * math.sin((0.6 + 0.8 * m['z']) * t + m['ph'])
+        a = ((58 + 86 * m['z']) if front else (22 + 58 * m['z'])) * tw
+        ar = a * (16 if front else 13) / 256.0 * 8.2
+        ag = a * (24 if front else 21) / 256.0 * 4.06
+        ab = a * (28 if front else 25) / 256.0 * 8.2
+        arr[y, x] += (ar, ag, ab)
+        if front and m['z'] > 0.72:
+            arr[y, x + 1] += (ar * 0.5, ag * 0.5, ab * 0.5)
+            arr[y + 1, x] += (ar * 0.5, ag * 0.5, ab * 0.5)
+            arr[y + 1, x + 1] += (ar * 0.5, ag * 0.5, ab * 0.5)
+
 
 SCHOOL_PATS = ('capelin', 'medaka')
 
@@ -181,7 +368,7 @@ def make_states(th, rnd):
     for i, spec in enumerate(th['fish']):
         (w, h, speed, body, belly, fin, patch, shape, pat, ylo, yhi) = spec
         f = make_sprite(shape, pat, w, h, body, belly, fin, patch)
-        z_base = 0.78 + 0.30 * ((i * 0.618034 + 0.17) % 1.0)
+        z_base = 0.74 + 0.36 * ((i * 0.618034 + 0.17) % 1.0)
         st = dict(f=f, idx=i, x=180.0, y=180.0, vx=0.0, vy=0.0, tx=180.0, ty=180.0,
                   phase=rnd.random() * 6.28, speed=speed, ylo=ylo, yhi=yhi,
                   dir=1 if i % 2 else -1, want_t=0.0, turn_t=0.0, turn_dur=MOT[shape][4], turn_from=1,
@@ -355,13 +542,20 @@ def step(st, states, dt, rnd, zone, t):
         st['phase'] += dt * 2.0
 
 
-def draw_state(img, st):
+def draw_state(img, st, fx=None):
     pr = None
     if st['turn_t'] > 0.0:
         pr = min(1.0, max(0.0, 1.0 - st['turn_t'] / st['turn_dur']))
+    fog565, fq, bright = None, 0, 100
+    if fx:
+        zn = min(1.0, max(0.0, (st['z'] - FISH_ZMIN) / (FISH_ZMAX - FISH_ZMIN)))
+        fq = int((1.0 - zn) * (1.0 - zn) * 80) + 1
+        bright = int((80 + zn * 20) * 256 / 100)
+        fog565 = ts_rgb(*fx['fog'])
     draw_fish(img, st['f'], 180 + (st['x'] - 180) * st['z'], 170 + (st['y'] - 170) * st['z'],
               scale=st['z'], pitch=st['pitch'], phase=st['phase'], thrust=st['thrust'],
-              turn_pr=pr, turn_from=st['turn_from'], facing=st['dir'], vx=st['vx'])
+              turn_pr=pr, turn_from=st['turn_from'], facing=st['dir'], vx=st['vx'],
+              fog=fog565, fog_fq=fq, bright=bright)
 
 
 def base_image(name, th):
@@ -375,10 +569,29 @@ def base_image(name, th):
     return im
 
 
+def compose_frame(base_np, states, t, fx, blobs, motes):
+    """按固件绘制顺序合成一帧：焦散 → 阴影 → 后景微粒 → 鱼（远→近）→ 前景微粒。"""
+    arr = base_np.copy()
+    overlay_caustic(arr, blobs, fx, t)
+    overlay_shadows(arr, states)
+    overlay_motes(arr, motes, False, t)
+    frame = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8))
+    for st in sorted(states, key=lambda s: s['z']):
+        draw_state(frame, st, fx)
+    arr = np.asarray(frame).astype(np.float32)
+    overlay_motes(arr, motes, True, t)
+    return Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8))
+
+
 def run_theme(name, still_only=False):
     th = THEMES[name]
-    rnd = random.Random(20261221 + sum(ord(c) for c in name))
-    base = base_image(name, th)
+    fx = FX[name]
+    seed = 20261221 + sum(ord(c) for c in name)
+    rnd = random.Random(seed)
+    base = apply_static_fx(base_image(name, th), fx)
+    base_np = np.asarray(base).astype(np.float32)
+    blobs = make_caustic(th, seed + 7)
+    motes = make_motes(seed + 11)
     states = make_states(th, rnd)
     dt = 1.0 / 20.0
     t = 0.0
@@ -388,16 +601,14 @@ def run_theme(name, still_only=False):
             step(st, states, dt, rnd, th, t)
         t += dt
 
-    # 4 联走位图（每 7 s 一帧）：检查鱼群是否铺满水域、有无扎堆
+    # 4 联走位图（每 7 s 一帧）：检查鱼群分布 / 立体感（雾化、阴影、焦散、微粒、舷窗）
     sheet = Image.new('RGB', (720, 720))
     for k in range(4):
         for _ in range(140):
             for st in states:
                 step(st, states, dt, rnd, th, t)
             t += dt
-        frame = base.copy()
-        for st in sorted(states, key=lambda s: s['z']):
-            draw_state(frame, st)
+        frame = compose_frame(base_np, states, t, fx, blobs, motes)
         sheet.paste(frame, ((k % 2) * 360, (k // 2) * 360))
         if k == 3:
             frame.save(os.path.join(OUT_DIR, f'roster_{name}_still.png'))
@@ -424,9 +635,7 @@ def run_theme(name, still_only=False):
     tmp = tempfile.mkdtemp(prefix='roster_')
     try:
         for i in range(n):
-            frame = base.copy()
-            for st in sorted(states, key=lambda s: s['z']):
-                draw_state(frame, st)
+            frame = compose_frame(base_np, states, t, fx, blobs, motes)
             frame.save(os.path.join(tmp, f'f{i:03d}.png'))
             for st in states:
                 step(st, states, dt, rnd, th, t)

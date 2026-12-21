@@ -69,6 +69,11 @@ typedef struct theme_desc {
      * 两种情况都再被圆形屏可见区裁剪（tank_scene.c ts_zone_ok） */
     const float *fish_zone;
     int fish_zone_n;
+    /* M3.9 立体感参数（0 关闭；数值为 0..100 的强度百分比） */
+    uint16_t fog;     /* 远景水体雾色（RGB565）：远鱼向此色混合，形成纵深 */
+    uint8_t glass;    /* 圆形舷窗暗角 + 内壁高光环 */
+    uint8_t caustic;  /* 动态焦散光斑（水体光纹缓慢游走） */
+    uint8_t rays;     /* 背景顶光光柱（烘焙进静态层，零运行时开销） */
 } theme_desc_t;
 
 extern const theme_desc_t k_theme_tropical;

@@ -16,6 +16,9 @@ extern uint16_t *ts_fb;
 extern uint16_t *ts_bg;
 extern float ts_t;
 extern uint32_t ts_rng;
+/* M3.9 立体感：缓慢漂移的虚拟相机（全场景视差）与当前主题的深度雾色 */
+extern float ts_cam_x, ts_cam_y;
+extern uint16_t ts_fog;
 extern float ts_fish_xmin, ts_fish_xmax, ts_fish_ymin, ts_fish_ymax;
 /* 当前主题鱼表（apply_theme 绑定，fish_init 逐个 ready）：鱼之间做目标避让/分离/群游 */
 extern fish_t *ts_roster;
