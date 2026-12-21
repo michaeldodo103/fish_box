@@ -79,6 +79,8 @@ void ts_scare(float x, float y);
 /* 暂停/继续模拟（触摸长按 2s 切换） */
 void ts_set_paused(bool paused);
 bool ts_is_paused(void);
+/* 诊断用：关闭/恢复场景渲染（off 时 ts_step 不绘制也不标脏，屏幕静止） */
+void ts_set_render(bool on);
 /* 清除 NVS 设置并回默认（theme 0 / tod 0.42 / day 600 / rotate 600 on） */
 esp_err_t ts_cfg_reset(void);
 

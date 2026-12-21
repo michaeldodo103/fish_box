@@ -212,14 +212,23 @@ static void touch_poll(void)
     if (!bsp_touch_is_ready()) {
         return;
     }
-    uint8_t b[6];
-    if (bsp_touch_read_reg(0x01, b, sizeof(b)) != ESP_OK) {
+    uint8_t b[7] = {0}; /* 原始帧 0x01..0x07（trec_push 只用前 6 字节） */
+    bsp_touch_point_t pt;
+    static int s_read_errs;
+    if (bsp_touch_read(&pt) != ESP_OK) {
+        /* 连续约 1s 读失败（触摸芯片进入待机/总线异常）：释放设备句柄，
+         * 交给主循环低频重探测；芯片被摸醒后自动重新初始化接管 */
+        if (++s_read_errs >= 25) {
+            s_read_errs = 0;
+            bsp_touch_release();
+            ESP_LOGW(TAG, "touch lost (read failed) -> re-probe");
+        }
         return;
     }
-    uint8_t fingers = b[1] & 0x0F;
-    bool pressed = (fingers > 0 && fingers < 6);
-    uint16_t x = (uint16_t)(((b[2] & 0x0F) << 8) | b[3]);
-    uint16_t y = (uint16_t)(((b[4] & 0x0F) << 8) | b[5]);
+    s_read_errs = 0;
+    bool pressed = pt.pressed;
+    uint16_t x = pt.x;
+    uint16_t y = pt.y;
 
     int64_t now_ms = esp_timer_get_time() / 1000;
     static bool prev = false;
@@ -229,11 +238,11 @@ static void touch_poll(void)
     static int64_t press_ms;
     static float moved;
 
-    /* 记录：按下期间 变化即记 / 每 100ms 记一次；抬起瞬间记一次 */
-    if (pressed && (!prev || now_ms - last_rec_ms >= 100 || x != lx || y != ly)) {
-        trec_push(now_ms, b);
-        last_rec_ms = now_ms;
-    } else if (!pressed && prev) {
+    /* 记录：按下期间 变化即记 / 每 100ms 记一次；抬起瞬间记一次（原始帧 0x01..0x06 供 tdump 对照） */
+    if ((pressed && (!prev || now_ms - last_rec_ms >= 100 || x != lx || y != ly)) || (!pressed && prev)) {
+        if (bsp_touch_read_raw(b) != ESP_OK) {
+            memset(b, 0, sizeof(b));
+        }
         trec_push(now_ms, b);
         last_rec_ms = now_ms;
     }
@@ -295,6 +304,7 @@ static void tank_task(void *arg)
     int64_t next_ms = 0;
     int64_t last_us = esp_timer_get_time();
     int64_t last_touch_ms = 0;
+    int64_t last_yield_ms = 0;
 
     while (1) {
         /* BOOT 键（GPIO0）：短按撒食，长按 1.2s 切下一主题 */
@@ -351,7 +361,25 @@ static void tank_task(void *arg)
 
         if (now_ms - last_touch_ms >= 40) {
             last_touch_ms = now_ms;
-            touch_poll();
+            if (bsp_touch_is_ready()) {
+                touch_poll();
+            } else {
+                /* CST820 空闲 2s 后自动休眠，I2C 不应答直到被触摸唤醒；
+                 * 未就绪时低频重试探测，芯片被碰醒后自动接管（无需重新上电） */
+                static int64_t last_probe_ms;
+                if (now_ms - last_probe_ms >= 300) {
+                    last_probe_ms = now_ms;
+                    if (bsp_touch_init() == ESP_OK) {
+                        ESP_LOGI(TAG, "touch ready (retry) at 0x%02X", bsp_touch_addr());
+                    }
+                }
+            }
+        }
+
+        /* 场景主循环自身无阻塞（刷屏为轮询发送），定期让出 1 tick 给 IDLE0 喂任务看门狗 */
+        if (now_ms - last_yield_ms >= 250) {
+            last_yield_ms = now_ms;
+            vTaskDelay(1);
         }
     }
 }

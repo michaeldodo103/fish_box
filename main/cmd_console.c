@@ -99,7 +99,7 @@ static int cmd_traw(int argc, char **argv)
     uint8_t prev[6] = {0};
     int sent = 0;
     int rerr = 0;
-    while (esp_timer_get_time() / 1000 - t0 < secs) {
+    while (esp_timer_get_time() / 1000 - t0 < (int64_t)secs * 1000) {
         uint8_t b[6];
         esp_err_t err = bsp_touch_read_reg(0x01, b, sizeof(b));
         if (err == ESP_OK) {
@@ -110,9 +110,11 @@ static int cmd_traw(int argc, char **argv)
                 for (int i = 0; i < 5; i++) {
                     bsp_touch_read_reg((uint8_t)(0x02 + i), &sb[i], 1);
                 }
-                printf("traw t=%4lld burst=[%02X %02X %02X %02X %02X %02X] single=[%02X %02X %02X %02X %02X]\n",
-                       (long long)(now - t0), b[0], b[1], b[2], b[3], b[4], b[5],
-                       sb[0], sb[1], sb[2], sb[3], sb[4]);
+                unsigned x = ((unsigned)(b[2] & 0x0F) << 8) | b[3];
+                unsigned y = ((unsigned)(b[4] & 0x0F) << 8) | b[5];
+                printf("traw t=%4lld g=%02X f=%02X x=%u y=%u ev=%u raw=[%02X %02X %02X %02X %02X %02X] single=[%02X %02X %02X %02X %02X]\n",
+                       (long long)(now - t0), b[0], b[1], x, y, (unsigned)(b[2] >> 6),
+                       b[0], b[1], b[2], b[3], b[4], b[5], sb[0], sb[1], sb[2], sb[3], sb[4]);
                 memcpy(prev, b, 6);
                 last = now;
                 sent++;
@@ -157,6 +159,123 @@ static int cmd_demo(int argc, char **argv)
     }
     app_request_fps(secs * 30);
     printf("demo: scheduled ~%d s of 8 moving sprites (watch screen)\n", secs);
+    return 0;
+}
+
+static int cmd_treg(int argc, char **argv)
+{
+    if (!bsp_touch_is_ready()) {
+        if (bsp_touch_init() != ESP_OK) {
+            printf("touch not ready\n");
+            return 1;
+        }
+    }
+    if (argc < 2) {
+        printf("usage: treg <reg> [val]  (0x.. or decimal; with val = write then read back)\n");
+        return 1;
+    }
+    long reg = strtol(argv[1], NULL, 0);
+    if (reg < 0 || reg > 0xFF) {
+        printf("reg out of range 0..0xFF\n");
+        return 1;
+    }
+    if (argc >= 3) {
+        long val = strtol(argv[2], NULL, 0);
+        esp_err_t err = bsp_touch_write_reg((uint8_t)reg, (uint8_t)(val & 0xFF));
+        printf("write 0x%02X <- 0x%02X : %s\n", (unsigned)reg, (unsigned)(val & 0xFF),
+               err == ESP_OK ? "ok" : esp_err_to_name(err));
+    }
+    uint8_t v = 0;
+    esp_err_t err = bsp_touch_read_reg((uint8_t)reg, &v, 1);
+    if (err != ESP_OK) {
+        printf("read 0x%02X failed: %s\n", (unsigned)reg, esp_err_to_name(err));
+        return 1;
+    }
+    printf("reg 0x%02X = 0x%02X (%u)\n", (unsigned)reg, v, v);
+    return 0;
+}
+
+static int cmd_tregs(int argc, char **argv)
+{
+    if (!bsp_touch_is_ready()) {
+        if (bsp_touch_init() != ESP_OK) {
+            printf("touch not ready\n");
+            return 1;
+        }
+    }
+    int start = argc > 1 ? (int)strtol(argv[1], NULL, 0) : 0;
+    int count = argc > 2 ? (int)strtol(argv[2], NULL, 0) : 256;
+    if (start < 0) {
+        start = 0;
+    }
+    if (count < 1) {
+        count = 1;
+    }
+    if (start > 255) {
+        printf("start out of range\n");
+        return 1;
+    }
+    if (start + count > 256) {
+        count = 256 - start;
+    }
+    for (int i = 0; i < count; i++) {
+        int r = start + i;
+        if ((r & 15) == 0) {
+            printf("%02X:", r);
+        }
+        uint8_t v = 0;
+        esp_err_t err = bsp_touch_read_reg((uint8_t)r, &v, 1);
+        if (err == ESP_OK) {
+            printf(" %02X", v);
+        } else {
+            printf(" --");
+        }
+        if ((r & 15) == 15 || i == count - 1) {
+            printf("\n");
+        }
+    }
+    return 0;
+}
+
+/* 诊断：按官方 esp_lcd_touch_ft5x06 组件的初始化序列写阈值寄存器组 0x80..0x89 */
+static int cmd_tinitft(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    if (!bsp_touch_is_ready()) {
+        if (bsp_touch_init() != ESP_OK) {
+            printf("touch not ready\n");
+            return 1;
+        }
+    }
+    static const uint8_t seq[][2] = {
+        {0x80, 70}, {0x81, 60}, {0x82, 16}, {0x83, 60}, {0x84, 10}, {0x85, 20},
+        {0x87, 2},  {0x88, 12}, {0x89, 40},
+    };
+    int ok = 0;
+    for (size_t i = 0; i < sizeof(seq) / sizeof(seq[0]); i++) {
+        esp_err_t err = bsp_touch_write_reg(seq[i][0], seq[i][1]);
+        uint8_t rb = 0;
+        esp_err_t rerr = bsp_touch_read_reg(seq[i][0], &rb, 1);
+        printf("ft5x06 init: 0x%02X <- %u (%s), readback %s0x%02X\n", seq[i][0], seq[i][1],
+               err == ESP_OK ? "ok" : esp_err_to_name(err), rerr == ESP_OK ? "" : "ERR ", rb);
+        if (err == ESP_OK) {
+            ok++;
+        }
+    }
+    printf("ft5x06 init done: %d/%u ok\n", ok, (unsigned)(sizeof(seq) / sizeof(seq[0])));
+    return 0;
+}
+
+static int cmd_render(int argc, char **argv)
+{
+    if (argc < 2) {
+        printf("usage: render on|off  (off: stop scene drawing/flush, screen stays static)\n");
+        return 1;
+    }
+    bool on = strcmp(argv[1], "on") == 0;
+    ts_set_render(on);
+    printf("render %s\n", on ? "on" : "off");
     return 0;
 }
 
@@ -370,6 +489,10 @@ static const esp_console_cmd_t s_cmds[] = {
     {.command = "scan", .help = "Scan I2C bus (touch)", .func = &cmd_scan},
     {.command = "touch", .help = "Wait up to 3s for a touch and print x,y", .func = &cmd_touch},
     {.command = "traw", .help = "Dump touch regs: traw [secs] (1..60, default 8)", .func = &cmd_traw},
+    {.command = "treg", .help = "Read/write a touch register: treg <reg> [val]", .func = &cmd_treg},
+    {.command = "tregs", .help = "Dump touch registers: tregs [start] [count]", .func = &cmd_tregs},
+    {.command = "tinitft", .help = "Write official FT5x06 init regs 0x80..0x89 (diagnostic)", .func = &cmd_tinitft},
+    {.command = "render", .help = "Diagnostic: render on|off (freeze display refresh)", .func = &cmd_render},
     {.command = "tdump", .help = "Print recorded touch raw samples", .func = &cmd_tdump},
     {.command = "tclear", .help = "Clear recorded touch samples", .func = &cmd_tclear},
     {.command = "fps", .help = "Run M1 fps test: fps [frames=240]", .func = &cmd_fps},

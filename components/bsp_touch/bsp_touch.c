@@ -14,6 +14,20 @@ static const char *TAG = "bsp_touch";
 /* 常见 1.5" 圆屏触摸 IC 的 7 位 I2C 地址（按可能性排序） */
 static const uint8_t s_candidate_addrs[] = {0x15, 0x38, 0x1A, 0x5A, 0x14, 0x5D, 0x2E};
 
+/* 官方 esp_lcd_touch_ft5x06 组件初始化写入的阈值寄存器组（归档文档 3.5；芯片实测 0x15 即 CST820，同族寄存器表）。
+ * 注意：官方组件不写 0xFE（DisAutoSleep），本驱动也不写，避免改变芯片默认的休眠/扫描行为。 */
+static const uint8_t s_ft5x06_init[][2] = {
+    {0x80, 70}, /* THGROUP            */
+    {0x81, 60}, /* THPEAK             */
+    {0x82, 16}, /* THCAL              */
+    {0x83, 60}, /* THWATER            */
+    {0x84, 10}, /* THTEMP             */
+    {0x85, 20}, /* THDIFF             */
+    {0x87, 2},  /* TIME_ENTER_MONITOR */
+    {0x88, 12}, /* PERIODACTIVE       */
+    {0x89, 40}, /* PERIODMONITOR      */
+};
+
 static i2c_master_bus_handle_t s_bus;
 static i2c_master_dev_handle_t s_dev;
 static uint8_t s_addr;
@@ -77,7 +91,12 @@ esp_err_t bsp_touch_init(void)
             }
         }
         if (s_addr == 0) {
-            ESP_LOGW(TAG, "no known touch controller found; run 'scan' for full I2C scan");
+            static bool s_warned;
+            if (!s_warned) {
+                s_warned = true;
+                ESP_LOGW(TAG, "no known touch controller found (chip may be auto-sleeping; wakes on touch); "
+                              "run 'scan' for full I2C scan");
+            }
             return ESP_ERR_NOT_FOUND;
         }
         i2c_device_config_t devcfg = {0};
@@ -89,27 +108,35 @@ esp_err_t bsp_touch_init(void)
             ESP_LOGE(TAG, "i2c_master_bus_add_device failed: %s", esp_err_to_name(err));
             return err;
         }
-        ESP_LOGI(TAG, "touch device at 0x%02X (CST816 family -> reg 0x01..0x06 polling)", s_addr);
-        if (s_addr == 0x15) {
-            /* DisAutoSleep(0xFE) 非零=禁用自动休眠，避免待机/休眠态下寄存器数据不刷新 */
-            uint8_t v = 0xFF;
-            esp_err_t werr = i2c_master_transmit(s_dev, (uint8_t[]){0xFE, v}, 2, TOUCH_XFER_TIMEOUT_MS);
-            if (werr == ESP_OK) {
-                ESP_LOGI(TAG, "CST816 auto-sleep disabled (reg 0xFE=0xFF)");
-            } else {
-                ESP_LOGW(TAG, "write reg 0xFE failed: %s", esp_err_to_name(werr));
+        ESP_LOGI(TAG, "touch device at 0x%02X (CST8xx family -> reg 0x02/0x03..0x08 polling, official ft5x06 style)",
+                 s_addr);
+        /* 对齐官方 ft5x06 组件初始化：写阈值寄存器组（官方不写 0xFE，此处同样不写） */
+        int ok = 0;
+        for (size_t i = 0; i < sizeof(s_ft5x06_init) / sizeof(s_ft5x06_init[0]); i++) {
+            if (bsp_touch_write_reg(s_ft5x06_init[i][0], s_ft5x06_init[i][1]) == ESP_OK) {
+                ok++;
             }
         }
+        /* 关闭自动休眠：CST820 空闲约 1.4s 会进入深睡（I2C 完全不应答，且首次触摸仅唤醒不报坐标）。
+         * 本驱动是 40ms 轮询读取，必须保持芯片常醒；阈值组仍按官方 ft5x06 写入。 */
         if (s_addr == 0x15) {
-            /* CST816 芯片 ID 寄存器 0xA7；读不到不影响触摸 */
-            uint8_t id = 0;
-            for (int i = 0; i < 3; i++) {
-                if (bsp_touch_read_reg(0xA7, &id, 1) == ESP_OK) {
-                    break;
-                }
-            }
-            ESP_LOGI(TAG, "CST816 chip id reg 0xA7 = 0x%02X", id);
+            esp_err_t werr = bsp_touch_write_reg(0xFE, 0xFF);
+            uint8_t rb = 0;
+            esp_err_t rerr = bsp_touch_read_reg(0xFE, &rb, 1);
+            ESP_LOGI(TAG, "CST820 auto-sleep disabled: write 0xFE=0xFF %s, readback %s0x%02X",
+                     werr == ESP_OK ? "ok" : esp_err_to_name(werr), rerr == ESP_OK ? "" : "ERR ", rb);
         }
+        /* 芯片/项目/固件 ID：0xA7 为型号（CST820 = 0xB7） */
+        uint8_t id = 0, proj = 0, fw = 0;
+        for (int i = 0; i < 3; i++) {
+            if (bsp_touch_read_reg(0xA7, &id, 1) == ESP_OK) {
+                break;
+            }
+        }
+        bsp_touch_read_reg(0xA8, &proj, 1);
+        bsp_touch_read_reg(0xA9, &fw, 1);
+        ESP_LOGI(TAG, "touch init: id=0x%02X proj=0x%02X fw=0x%02X, ft5x06 thresholds %d/%u ok", id, proj, fw,
+                 ok, (unsigned)(sizeof(s_ft5x06_init) / sizeof(s_ft5x06_init[0])));
     }
     return ESP_OK;
 }
@@ -117,6 +144,15 @@ esp_err_t bsp_touch_init(void)
 bool bsp_touch_is_ready(void)
 {
     return s_dev != NULL;
+}
+
+void bsp_touch_release(void)
+{
+    if (s_dev) {
+        i2c_master_bus_rm_device(s_dev);
+        s_dev = NULL;
+    }
+    s_addr = 0;
 }
 
 uint8_t bsp_touch_addr(void)
@@ -132,6 +168,15 @@ esp_err_t bsp_touch_read_reg(uint8_t reg, uint8_t *buf, size_t len)
     return i2c_master_transmit_receive(s_dev, &reg, 1, buf, len, TOUCH_XFER_TIMEOUT_MS);
 }
 
+esp_err_t bsp_touch_write_reg(uint8_t reg, uint8_t val)
+{
+    if (!s_dev) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    uint8_t buf[2] = {reg, val};
+    return i2c_master_transmit(s_dev, buf, sizeof(buf), TOUCH_XFER_TIMEOUT_MS);
+}
+
 esp_err_t bsp_touch_read(bsp_touch_point_t *pt)
 {
     if (!pt) {
@@ -141,19 +186,24 @@ esp_err_t bsp_touch_read(bsp_touch_point_t *pt)
     if (!s_dev) {
         return ESP_ERR_INVALID_STATE;
     }
-    /* 0x01 gesture, 0x02 finger num, 0x03..0x06 XH XL YH YL */
-    uint8_t buf[6];
-    esp_err_t err = bsp_touch_read_reg(0x01, buf, sizeof(buf));
+    /* 对齐官方 ft5x06：先读手指数 0x02，再从 0x03 连读 6 字节（XH XL YH YL + 权重/杂项） */
+    uint8_t n = 0;
+    esp_err_t err = bsp_touch_read_reg(0x02, &n, 1);
     if (err != ESP_OK) {
         return err;
     }
-    pt->gesture = buf[0];
-    uint8_t fingers = buf[1] & 0x0F;
-    if (fingers > 0 && fingers < 6) {
-        pt->pressed = true;
-        pt->x = (uint16_t)(((buf[2] & 0x0F) << 8) | buf[3]);
-        pt->y = (uint16_t)(((buf[4] & 0x0F) << 8) | buf[5]);
+    n &= 0x0F;
+    if (n == 0 || n > 5) {
+        return ESP_OK;
     }
+    uint8_t d[6];
+    err = bsp_touch_read_reg(0x03, d, sizeof(d));
+    if (err != ESP_OK) {
+        return err;
+    }
+    pt->pressed = true;
+    pt->x = (uint16_t)(((d[0] & 0x0F) << 8) | d[1]);
+    pt->y = (uint16_t)(((d[2] & 0x0F) << 8) | d[3]);
     return ESP_OK;
 }
 

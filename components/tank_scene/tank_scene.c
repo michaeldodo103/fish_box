@@ -98,6 +98,7 @@ static food_t s_food[MAX_FOOD];
 static int s_food_eaten;
 static float s_scare_x = 180.0f, s_scare_y = 180.0f, s_scare_t;
 static bool s_paused;
+static bool s_render_on = true; /* 诊断用：false 时 ts_step 直接返回 */
 static bool s_cfg_ready; /* ts_init 完成前不写 NVS */
 
 static void cfg_save(void);
@@ -1578,6 +1579,17 @@ void ts_set_paused(bool paused)
     s_paused = paused;
 }
 
+void ts_set_render(bool on)
+{
+    if (s_render_on == on) {
+        return;
+    }
+    s_render_on = on;
+    if (on) {
+        s_full = true; /* 恢复后整帧重建并全推 */
+    }
+}
+
 bool ts_is_paused(void)
 {
     return s_paused;
@@ -1965,7 +1977,7 @@ void ts_get_stats(ts_stats_t *out)
 
 void ts_step(float dt)
 {
-    if (!s_ready) {
+    if (!s_ready || !s_render_on) {
         return;
     }
     if (dt < 0.0f) {

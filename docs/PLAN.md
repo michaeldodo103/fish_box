@@ -591,3 +591,15 @@ M3.9 之后用户选的下一步第一项：立体感补最后一块——前景
 
 - 编译 0 warning / 0 error；烧录 COM10。回归 `theme 0..4`、`feed`、`scare`、`pause on/off`、`key 0`、`tod` 均正常，无 E/W 日志；设备停在 tropical、tod 0.5、rotate 600 on。
 - `tools/roster_gif.py`：`FISH_ZMIN/MAX` 改 0.63/1.23；新增 `zed(st)`（纵向透视，用于阴影 / 鱼绘制 / 排序）、`overlay_caustic` 按 `0.80+0.40·cy/360` 放大光斑、`overlay_ripples`（与固件同参同增益）、`Fg` 类 + 五个 `fg_*` 主题剪影函数，`compose_frame` 末尾合成前景；`roster_*_still/_sheet/.gif` 已重出（正午）。
+
+## 21. 触摸驱动对齐官方与自愈（2026-12-21）
+
+依据 `docs/TK015F5785_接线与驱动归档.md`（官方 LVGL 固件显示/触摸均正常，触摸为 CST8xx@0x15、用 esp_lcd_touch ft5x06 协议驱动）：
+
+- **芯片身份**：`0xA7=0xB7` = CST820（proj 0x81、fw 0x02），寄存器表与 CST816 家族/Ft5x06 一致（0x02 手指数、0x03/0x04 X、0x05/0x06 Y）。
+- **驱动对齐**（`components/bsp_touch/bsp_touch.c`）：初始化写入官方 ft5x06 阈值组 `0x80..0x89`（70/60/16/60/10/20/2/12/40）；读取改官方时序：先读 `0x02`，再从 `0x03` 连读 6 字节；保留 `0xFE=0xFF` 关闭自动休眠（CST820 空闲约 1.4 s 会进深睡、I²C 全部 NAK，40 ms 轮询必须常醒，官方带 INT 才不需要）。
+- **自愈**（`main/main.c`）：读失败连续约 1 s 释放设备句柄并每 300 ms 重探测（`bsp_touch_init`），被触摸唤醒后自动重新初始化，无需重新上电；启动扫描失败日志只打一次防刷屏。
+- **看门狗修复**：触摸不可用时主循环无阻塞把 IDLE0 饿死，`task_wdt` 每 5 s 告警 → 主循环每 250 ms `vTaskDelay(1)`。
+- **诊断命令**：`treg <reg> [val]` / `tregs [start] [count]` / `tinitft` / `render on|off`；`traw` 修正秒/毫秒单位比较（此前一直只跑几十毫秒、录到 0 行）；`tdump`/`traw` 输出原始字节 `raw=[g f xh xl yh yl]` 与坐标。
+- **历史数据复看**：288 条真实记录里，X=1 多发生在竖直滑动/边缘段（`00 01` 恒定，同时 Y 连续准确），而横向滑动段 X 能连续读到 4..146、354..358 → 并非“彻底坏”，更可能是边缘饱和/早期初始化（未写阈值、未对齐读取）叠加；修复后待一次实手指触摸确认。
+- 串口回归：无 E/W 日志、`twdt=0`；`scene` 正常（中式 41.9 fps）。设备停在热带/正午；`traw` 采集脚本留在 `art_src/`（未入库）。
