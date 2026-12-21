@@ -1,0 +1,453 @@
+"""离线预览 fish.c 的新绘制算法（精灵生成 + 脊柱行波 + 俯仰 + 掉头压扁 + 远近缩放）。
+只用于开发期目视核对与调参；C 端是同一套公式，参数改这里仅供预览。
+usage: python tools/fish_preview.py
+"""
+import math, os
+from PIL import Image, ImageDraw
+
+TS_PI = 3.14159265
+
+
+def rgb565(c):
+    r = ((c >> 11) & 0x1F) * 255 // 31
+    g = ((c >> 5) & 0x3F) * 255 // 63
+    b = (c & 0x1F) * 255 // 31
+    return (r, g, b)
+
+
+def dim(c, b):
+    if b >= 256:
+        return c
+    if b < 8:
+        b = 8
+    r = (((c >> 11) & 0x1F) * b >> 8)
+    g = (((c >> 5) & 0x3F) * b >> 8)
+    bl = ((c & 0x1F) * b >> 8)
+    return (r << 11) | (g << 5) | bl
+
+
+def ts_rgb(r, g, b):
+    return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3)
+
+
+def sin_n(a):
+    a -= 2 * math.pi * math.floor(a / (2 * math.pi))
+    return math.sin(a)
+
+
+class Fish:
+    pass
+
+
+def add_fin(f, cx, cy, a, b, ua, ub, hmax, col, edge, top):
+    w, h = f.w, f.h
+    for x in range(w):
+        u0 = (x - cx) / a
+        if u0 <= ua or u0 >= ub or u0 <= -0.97 or u0 >= 0.97:
+            continue
+        q = (u0 - ua) / (ub - ua)
+        bell = math.sin(TS_PI * q)
+        if bell <= 0.06:
+            continue
+        surf = b * math.sqrt(1.0 - u0 * u0)
+        hh = hmax * bell
+        if top:
+            ya = round(cy - surf - hh); yb = round(cy - surf) - 1; yedge = cy - surf - hh
+        else:
+            ya = round(cy + surf) + 1; yb = round(cy + surf + hh); yedge = cy + surf + hh
+        ya = max(ya, 0); yb = min(yb, h - 1)
+        for y in range(ya, yb + 1):
+            if f.spr[y][x]:
+                continue
+            c = col
+            if abs(y - yedge) < 1.3:
+                c = edge
+            elif (x & 3) == 1:
+                c = dim(col, 228)
+            f.spr[y][x] = c
+
+
+def add_pectoral(f, ex, ey, rx, ry, tilt, col, edge):
+    ct, st = math.cos(tilt), math.sin(tilt)
+    for y in range(f.h):
+        for x in range(f.w):
+            if not f.spr[y][x]:
+                continue
+            dx, dy = x - ex, y - ey
+            u = (dx * ct + dy * st) / rx
+            v = (-dx * st + dy * ct) / ry
+            e = u * u + v * v
+            if e <= 1.0:
+                f.spr[y][x] = edge if e > 0.70 else col
+
+
+def koi_body_color(f, u, v):
+    c = f.body
+    if f.pat == 'gold':
+        if v > 0.40: c = f.belly
+        elif v < -0.35: c = dim(f.body, 215)
+    elif f.pat == 'ink':
+        c = f.belly if v > 0.42 else f.body
+        if v < -0.45: c = dim(c, 200)
+        du, dv = (u + 0.15) / 0.30, (v + 0.10) / 0.45
+        if v < 0.25 and du * du + dv * dv < 1.0: c = f.patch
+    elif f.pat == 'tancho':
+        c = f.belly if v > 0.45 else f.body
+        du, dv = (u - 0.48) / 0.28, (v + 0.58) / 0.38
+        if v < -0.10 and du * du + dv * dv < 1.0: c = f.patch
+        elif v < -0.42: c = dim(c, 225)
+    else:
+        c = f.belly if v > 0.48 else f.body
+        d1, e1 = (u + 0.30) / 0.40, (v + 0.18) / 0.62
+        d2, e2 = (u - 0.48) / 0.28, (v + 0.10) / 0.52
+        d3, e3 = (u + 0.78) / 0.20, (v - 0.05) / 0.40
+        if v < 0.42 and (d1 * d1 + e1 * e1 < 1 or d2 * d2 + e2 * e2 < 1 or d3 * d3 + e3 * e3 < 1):
+            c = f.patch
+            if v < -0.35: c = dim(c, 220)
+        elif v < -0.42: c = dim(c, 225)
+    return c
+
+
+def oval_body_color(f, u, v):
+    c = f.body
+    if f.pat == 'clown':
+        c = f.belly if v > 0.32 else f.body
+        if v < -0.50: c = dim(f.body, 215)
+        for bu in (-0.45, -0.04, 0.27):
+            d = abs(u - bu)
+            if d < 0.10: c = f.patch; break
+            if d < 0.155: c = 0x10A2; break
+    elif f.pat == 'tang':
+        c = f.belly if v > 0.36 else f.body
+        if v < -0.52: c = dim(f.body, 200)
+        du, dv = (u + 0.10) / 0.52, (v + 0.16) / 0.40
+        if du * du + dv * dv < 1.0: c = f.patch
+    elif f.pat == 'snapper':
+        c = f.belly if v > 0.46 else f.body
+        if v < -0.40: c = dim(f.body, 215)
+        if abs(v - 0.02) < 0.15 and u > -0.35: c = f.patch
+    else:
+        c = f.belly if v > 0.36 else f.body
+    return c
+
+
+def slim_body_color(f, u, v):
+    c = f.body
+    if f.pat == 'speckle':
+        c = f.belly if v > 0.34 else f.body
+        if v < -0.42: c = dim(f.body, 205)
+        if abs(v - 0.06) < 0.10: c = dim(f.belly, 235)
+        hx = int((u + 1.2) * 11.0); hy = int((v + 1.2) * 7.0)
+        h = (hx * 73856093 ^ hy * 19349663) & 0xFFFFFFFF
+        h = (h ^ (h >> 13)) & 0xFFFFFFFF; h = (h * 1274126177) & 0xFFFFFFFF; h ^= h >> 16
+        if v < 0.25 and (h & 7) == 0: c = f.patch
+    elif f.pat == 'char':
+        c = f.belly if v > 0.30 else f.body
+        if v < -0.42: c = dim(f.body, 205)
+        hx = int((u + 1.2) * 9.0); hy = int((v + 1.2) * 6.0)
+        h = ((hx + 3) * 73856093 ^ hy * 19349663) & 0xFFFFFFFF
+        h = (h ^ (h >> 13)) & 0xFFFFFFFF; h = (h * 1274126177) & 0xFFFFFFFF; h ^= h >> 16
+        if v < 0.20 and (h & 3) == 0: c = f.patch
+    elif f.pat == 'medaka':
+        c = f.belly if v > 0.22 else f.body
+        if v < -0.40: c = dim(f.body, 210)
+        if abs(v - 0.12) < 0.10: c = f.patch
+    else:
+        c = f.belly if v > 0.34 else f.body
+    return c
+
+
+def make_sprite(shape, pat, w, h, body, belly, fin, patch):
+    f = Fish()
+    f.w, f.h, f.shape, f.pat = w, h, shape, pat
+    f.body, f.belly, f.fin, f.patch = body, belly, fin, patch
+    f.spr = [[0] * w for _ in range(h)]
+    cx = cy = a = b = 0.0
+    if shape == 'koi':
+        cx, cy, a, b = w * 0.58, h * 0.5, w * 0.34, h * 0.32
+        tx0 = cx - a * 0.78
+        for y in range(h):
+            for x in range(w):
+                dx, dy = x - cx, y - cy
+                u, v = dx / a, dy / b
+                e = u * u + v * v
+                c = 0
+                if e <= 1.0:
+                    c = koi_body_color(f, u, v)
+                    if e > 0.86: c = dim(c, 140)
+                elif x <= int(tx0):
+                    t = (tx0 - x) / (tx0 if tx0 > 0.5 else 0.5)
+                    half = (0.06 + 0.46 * t) * h
+                    notch = (t - 0.45) * 0.58 * h if t > 0.45 else 0.0
+                    if abs(dy) <= half and abs(dy) >= notch:
+                        c = dim(fin, 230) if t > 0.55 else fin
+                f.spr[y][x] = c
+        add_fin(f, cx, cy, a, b, -0.62, 0.20, h * 0.16, fin, dim(fin, 200), True)
+        add_fin(f, cx, cy, a, b, -0.60, -0.14, h * 0.11, fin, dim(fin, 205), False)
+        add_pectoral(f, cx + a * 0.08, cy + b * 0.40, a * 0.22, b * 0.44, 0.35, dim(fin, 236), dim(fin, 196))
+        ex, ey = int(cx + a * 0.62), int(cy - b * 0.16)
+        f.spr[ey][ex] = 0xFFFF; f.spr[ey][ex + 1] = 0xF7BE
+        f.spr[ey + 1][ex] = 0x10A2; f.spr[ey + 1][ex + 1] = 0x10A2
+        f.cx, f.cy = w * 0.58, h * 0.5
+    elif shape == 'spindle':
+        cx, cy, a, b = w * 0.56, h * 0.5, w * 0.31, h * 0.36
+        tx0 = cx - a * 0.72
+        c_back, c_line = dim(body, 176), dim(body, 140)
+        for y in range(h):
+            for x in range(w):
+                dx, dy = x - cx, y - cy
+                e = dx * dx / (a * a) + dy * dy / (b * b)
+                c = 0
+                if e <= 1.0:
+                    c = body
+                    if dy < -b * 0.28: c = c_back
+                    elif dy > b * 0.30: c = belly
+                    if e > 0.80: c = c_line
+                elif x <= int(tx0):
+                    t = (tx0 - x) / (tx0 if tx0 > 0.5 else 0.5)
+                    half = (0.07 + 0.36 * t) * h
+                    notch = (t - 0.50) * 0.62 * h if t > 0.50 else 0.0
+                    if abs(dy) <= half and abs(dy) >= notch:
+                        c = dim(fin, 225) if t > 0.62 else fin
+                f.spr[y][x] = c
+        add_fin(f, cx, cy, a, b, -0.55, 0.16, h * 0.15, fin, dim(fin, 195), True)
+        add_fin(f, cx, cy, a, b, -0.52, -0.14, h * 0.10, fin, dim(fin, 200), False)
+        add_pectoral(f, cx + a * 0.06, cy + b * 0.40, a * 0.20, b * 0.42, 0.35, dim(fin, 238), dim(fin, 198))
+        ex, ey = int(cx + a * 0.46), int(cy - b * 0.26)
+        f.spr[ey][ex] = 0xFFFF; f.spr[ey][ex + 1] = 0xFFFF
+        f.spr[ey + 1][ex] = 0xFFFF; f.spr[ey + 1][ex + 1] = 0x0841; f.spr[ey + 1][ex + 2] = 0x0841
+        f.cx, f.cy = w * 0.56, h * 0.5
+    elif shape == 'oval':
+        cx, cy, a, b = w * 0.56, h * 0.5, w * 0.33, h * 0.37
+        tx0 = cx - a * 0.70
+        for y in range(h):
+            for x in range(w):
+                dx, dy = x - cx, y - cy
+                u, v = dx / a, dy / b
+                e = u * u + v * v
+                c = 0
+                if e <= 1.0:
+                    c = oval_body_color(f, u, v)
+                    if e > 0.84: c = dim(c, 160)
+                elif x <= int(tx0):
+                    t = (tx0 - x) / (tx0 if tx0 > 0.5 else 0.5)
+                    half = (0.10 + 0.36 * t) * h
+                    if abs(dy) <= half:
+                        c = dim(fin, 220) if t > 0.68 else fin
+                f.spr[y][x] = c
+        add_fin(f, cx, cy, a, b, -0.52, 0.28, h * 0.13, fin, dim(fin, 175), True)
+        add_fin(f, cx, cy, a, b, -0.50, -0.10, h * 0.09, fin, dim(fin, 185), False)
+        add_pectoral(f, cx + a * 0.05, cy + b * 0.36, a * 0.19, b * 0.36, 0.35, dim(fin, 235), dim(fin, 190))
+        ex, ey = int(cx + a * 0.56), int(cy - b * 0.18)
+        f.spr[ey][ex] = 0xFFFF; f.spr[ey][ex + 1] = 0xF7BE
+        f.spr[ey + 1][ex] = 0x10A2; f.spr[ey + 1][ex + 1] = 0x10A2
+        f.cx, f.cy = w * 0.56, h * 0.5
+    elif shape == 'slim':
+        cx, cy, a, b = w * 0.57, h * 0.5, w * 0.34, h * 0.30
+        tx0 = cx - a * 0.80
+        for y in range(h):
+            for x in range(w):
+                dx, dy = x - cx, y - cy
+                u, v = dx / a, dy / b
+                e = u * u + v * v
+                c = 0
+                if e <= 1.0:
+                    c = slim_body_color(f, u, v)
+                    if e > 0.84: c = dim(c, 155)
+                elif x <= int(tx0):
+                    t = (tx0 - x) / (tx0 if tx0 > 0.5 else 0.5)
+                    half = (0.07 + 0.34 * t) * h
+                    notch = (t - 0.55) * 0.42 * h if t > 0.55 else 0.0
+                    if abs(dy) <= half and abs(dy) >= notch:
+                        c = dim(fin, 225) if t > 0.62 else fin
+                f.spr[y][x] = c
+        add_fin(f, cx, cy, a, b, -0.42, 0.10, h * 0.18, fin, dim(fin, 205), True)
+        add_fin(f, cx, cy, a, b, -0.55, -0.18, h * 0.12, fin, dim(fin, 205), False)
+        add_pectoral(f, cx + a * 0.12, cy + b * 0.40, a * 0.13, b * 0.34, 0.35, dim(fin, 236), dim(fin, 196))
+        ex, ey = int(cx + a * 0.60), int(cy - b * 0.14)
+        f.spr[ey][ex] = 0xFFFF; f.spr[ey][ex + 1] = 0xF7BE
+        f.spr[ey + 1][ex] = 0x10A2; f.spr[ey + 1][ex + 1] = 0x10A2
+        f.cx, f.cy = w * 0.57, h * 0.5
+    elif shape == 'jelly':
+        f.cx, f.cy = w * 0.5, h * 0.30
+        cx = w * 0.5; cy = h * 0.30; rx = w * 0.42; ry = h * 0.27
+        for y in range(h):
+            for x in range(w):
+                c = 0
+                u = (x - cx) / rx; v = (y - cy) / ry
+                if v <= 0.05:
+                    e = u * u + v * v
+                    if e <= 1.0:
+                        c = body
+                        if e > 0.72: c = belly
+                        elif v > -0.10: c = dim(belly, 232)
+                        if e < 0.26 and v < -0.25: c = patch
+                elif abs(u) <= 1.0 and v < 0.26:
+                    if (x & 1) == 0: c = dim(fin, 235)
+                f.spr[y][x] = c
+        for k in range(5):
+            ux = -0.72 + 0.36 * k
+            x0 = cx + ux * rx
+            y0 = cy + ry * (0.86 + 0.06 * (k & 1))
+            ln = h - y0 - 1.0
+            ph = k * 1.3
+            col = fin if (k & 1) else belly
+            s = 0.0
+            while s < ln:
+                f2 = s / ln
+                xx = x0 + sin_n(ph + f2 * 4.2) * (1.8 * f2)
+                px, py = round(xx), int(y0 + s)
+                if 0 <= px < w and 0 <= py < h:
+                    f.spr[py][px] = dim(col, 228) if f2 > 0.72 else col
+                s += 0.5
+    return f
+
+
+MOT = {
+    'spindle': (4.4, 0.24, 1.85, 0.55, 0.30),
+    'koi': (4.2, 0.26, 1.15, 0.50, 0.55),
+    'oval': (4.6, 0.22, 2.20, 0.55, 0.28),
+    'slim': (4.8, 0.22, 2.70, 0.55, 0.24),
+    'jelly': (0, 0, 0, 0, 0.30),
+}
+
+
+def draw_fish(img, f, x, y, scale=1.0, pitch=0.0, phase=0.0, thrust=0.8, turn_pr=None,
+              turn_from=1, facing=1, b256=256):
+    """把鱼画到 PIL Image（RGBA 直接 setpixel），返回 bbox。公式与 fish.c 对齐。"""
+    w, h = f.w, f.h
+    squash = 1.0
+    if turn_pr is not None:
+        facing = turn_from if turn_pr < 0.5 else facing
+        squash = max(abs(math.cos(TS_PI * turn_pr)), 0.05)
+    bk, bamp, _, pmax, _ = MOT[f.shape]
+    s = scale
+    cp, sp = math.cos(pitch), math.sin(pitch)
+    hx, hy = facing * cp, sp
+    dxn, dyn = -facing * sp, cp
+    Cx, Cy = x, y
+    amp = h * bamp * (0.55 + 0.50 * thrust)
+    bend = []
+    for c in range(w):
+        u = (w - 1 - c) / (w - 1)
+        wgt = u * u * (0.40 + 0.60 * u)
+        bend.append(amp * wgt * sin_n(phase - bk * u))
+    ex = max(f.cx, w - f.cx) * s * squash + 2.5
+    ey = max(f.cy, h - f.cy) * s + amp * s + 2.5
+    hw = abs(hx) * ex + abs(dxn) * ey
+    hh = abs(hy) * ex + abs(dyn) * ey
+    pix = img.load()
+    for py in range(int(math.floor(y - hh)), int(math.ceil(y + hh)) + 1):
+        if py < 0 or py >= img.size[1]:
+            continue
+        dy = py - y
+        for pxi in range(int(math.floor(x - hw)), int(math.ceil(x + hw)) + 1):
+            if pxi < 0 or pxi >= img.size[0]:
+                continue
+            dx = pxi - x
+            lx = (dx * hx + dy * hy) / (s * squash)
+            ly = (dx * dxn + dy * dyn) / s
+            col = math.floor(f.cx + lx)
+            if col < 0 or col >= w:
+                continue
+            row = math.floor(f.cy + ly - bend[col])
+            if row < 0 or row >= h:
+                continue
+            c = f.spr[row][col]
+            if not c:
+                continue
+            # 预乘一点 alpha 让预览更接近屏上观感
+            pix[pxi, py] = rgb565(c)
+    return (x - hw, y - hh, x + hw, y + hh)
+
+
+def gradient_bg(w, h, top, bot):
+    img = Image.new('RGB', (w, h))
+    pix = img.load()
+    for y in range(h):
+        t = y / max(1, h - 1)
+        c = tuple(int(top[i] * (1 - t) + bot[i] * t) for i in range(3))
+        for x in range(w):
+            pix[x, y] = c
+    return img
+
+
+SPECS = [
+    ('tropical 橙红(纺锤)', 'spindle', 'plain', 42, 22, 0xF9A2, 0xFE8C, 0xF2C3, 0),
+    ('chinese 红白(锦鲤)', 'koi', 'kohacu', 58, 23, 0xFFFF, 0xF7BE, 0xFB8E, 0xF9E2),
+    ('chinese 丹顶(锦鲤)', 'koi', 'tancho', 50, 20, 0xFFFF, 0xF7BE, 0xFB8E, 0xF800),
+    ('caribbean 小丑(圆身)', 'oval', 'clown', 32, 18, ts_rgb(255, 122, 16), ts_rgb(255, 170, 70), ts_rgb(255, 150, 40), 0xFFFF),
+    ('caribbean 蓝吊(圆身)', 'oval', 'tang', 38, 20, ts_rgb(20, 92, 220), ts_rgb(90, 160, 245), ts_rgb(255, 220, 50), ts_rgb(10, 20, 60)),
+    ('arctic 红点鲑(细长)', 'slim', 'char', 40, 15, ts_rgb(84, 104, 94), ts_rgb(244, 206, 182), ts_rgb(232, 112, 62), ts_rgb(236, 92, 52)),
+    ('arctic 水母', 'jelly', 'jelly', 26, 38, ts_rgb(200, 238, 250), ts_rgb(246, 200, 232), ts_rgb(186, 222, 244), 0xFFFF),
+]
+
+
+def sheet_sprites(out):
+    Z = 6
+    cell_w, cell_h = 380, 190
+    img = gradient_bg(cell_w * 2, cell_h * 4, (32, 84, 108), (10, 34, 52))
+    d = ImageDraw.Draw(img)
+    for i, (name, shape, pat, w, h, body, belly, fin, patch) in enumerate(SPECS):
+        f = make_sprite(shape, pat, w, h, body, belly, fin, patch)
+        # 放大绘制：先在 1x 小图画再放大
+        tile = gradient_bg(cell_w, cell_h, (42, 108, 128), (14, 44, 64))
+        td = ImageDraw.Draw(tile)
+        if shape != 'jelly':
+            draw_fish(tile, f, cell_w // 2, cell_h // 2, scale=2.2, pitch=0.0, phase=0.8)
+        else:
+            draw_fish(tile, f, cell_w // 2, cell_h // 2, scale=2.4, pitch=0.0, phase=0.0)
+        tile = tile.resize((cell_w * 2 // 2, cell_h * 2 // 2), Image.NEAREST)
+        col, row = i % 2, i // 2
+        img.paste(tile.resize((cell_w, cell_h), Image.NEAREST), (col * cell_w, row * cell_h))
+        d.rectangle([col * cell_w, row * cell_h, col * cell_w + cell_w - 1, row * cell_h + cell_h - 1], outline=(90, 130, 150))
+        d.text((col * cell_w + 8, row * cell_h + 6), f"{name}  {w}x{h}", fill=(235, 240, 235))
+    img.save(out)
+
+
+def sheet_motion(out):
+    # 锦鲤：一个尾摆周期 8 帧（上排）；俯仰/掉头/远近（下排）
+    spec = SPECS[1]
+    name, shape, pat, w, h, body, belly, fin, patch = spec
+    f = make_sprite(shape, pat, w, h, body, belly, fin, patch)
+    W, H = 360, 220
+    cols, rows = 4, 4
+    img = gradient_bg(W * cols, H * rows, (58, 120, 130), (16, 48, 64))
+    d = ImageDraw.Draw(img)
+    # 上排：8 帧尾摆
+    for i in range(8):
+        tile = gradient_bg(W, H, (58, 120, 130), (16, 48, 64))
+        ph = i / 8 * 2 * math.pi
+        draw_fish(tile, f, W // 2, H // 2, scale=1.6, pitch=0.0, phase=ph, thrust=0.8)
+        col, row = i % 4, i // 4
+        img.paste(tile, (col * W, row * H))
+        d.rectangle([col * W, row * H, col * W + W - 1, row * H + H - 1], outline=(85, 125, 140))
+        d.text((col * W + 8, row * H + 6), f"koi tail phase {i}/8", fill=(235, 240, 235))
+    # 下排：俯仰 3 档 + 掉头序列 4 帧
+    items = []
+    for k, (pt, lab) in enumerate([(-0.45, 'pitch up -0.45'), (0.0, 'pitch 0'), (0.45, 'pitch down +0.45')]):
+        items.append(('normal', pt, None, 1.0, lab))
+    for pr in (0.15, 0.35, 0.5, 0.7, 0.9):
+        items.append(('turn', 0.0, pr, 1.0, f"turn {pr:.2f}"))
+    for idx, it in enumerate(items):
+        sub = gradient_bg(W, H // 2, (58, 120, 130), (16, 48, 64))
+        kind, pt, pr, sc, lab = it
+        if kind == 'normal':
+            draw_fish(sub, f, W // 2, 70, scale=1.4, pitch=pt, phase=1.0, thrust=0.8)
+        else:
+            draw_fish(sub, f, W // 2, 70, scale=1.4, pitch=0.0, phase=1.0, thrust=1.0,
+                      turn_pr=pr, turn_from=1, facing=-1)
+        col, row = idx % 4, 2 + idx // 4
+        img.paste(sub, (col * W, row * H + (H // 2 if idx // 4 == 0 else 0)))
+        d.rectangle([col * W, row * H + (H // 2 if idx // 4 == 0 else 0),
+                     col * W + W - 1, row * H + (H // 2 if idx // 4 == 0 else 0) + H // 2 - 1], outline=(85, 125, 140))
+        d.text((col * W + 8, row * H + (H // 2 if idx // 4 == 0 else 0) + 6), lab, fill=(235, 240, 235))
+    img.save(out)
+
+
+if __name__ == '__main__':
+    od = os.path.join(os.path.dirname(__file__), '..', 'art_src', 'preview')
+    os.makedirs(od, exist_ok=True)
+    sheet_sprites(os.path.join(od, 'fish_sprites.png'))
+    sheet_motion(os.path.join(od, 'fish_motion.png'))
+    print('saved', od)

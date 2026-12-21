@@ -5,15 +5,22 @@
 
 #include "tank_theme.h"
 
-/* 鱼：精灵生成（纺锤 / 锦鲤）、巡游状态机、带尾摆绘制 */
+/* 鱼：精灵生成（纺锤 / 锦鲤 / 圆身 / 细长 / 水母）、巡游状态机、带脊柱弯曲与俯仰的绘制 */
 
 typedef struct {
     float x, y, vx, vy, tx, ty, phase, speed;
-    float eat_cd; /* 吃一颗后的咀嚼冷却（秒），期间仍追食但不吞 */
+    float eat_cd;      /* 吃一颗后的咀嚼冷却（秒），期间仍追食但不吞 */
+    float pitch;       /* 俯仰角（弧度，正=头朝下） */
+    float zk, zt;      /* 深度缩放（0.82..1.06）与目标值：远小近大 */
+    float z_timer;     /* 下次改变深度的时间 */
+    float turn_t, turn_dur; /* 掉头动画剩余/总时长（水平压扁再翻开） */
+    float thrust, thrust_t; /* 推进力度 0..1 与冲刺/滑行节律计时 */
+    float want_dir_t;  /* 反向意图累计时长（去抖） */
+    int turn_from, want_dir, thrusting;
     int dir;
     int w, h;
-    uint16_t *spr_r;
-    uint16_t *spr_l;
+    float cx, cy;      /* 精灵内鱼体中心（像素坐标） */
+    uint16_t *spr_r;   /* 朝右精灵；朝左由绘制时镜像映射，无需 spr_l */
     uint16_t body, belly, fin, patch;
     uint8_t shape, pat;
 } fish_t;

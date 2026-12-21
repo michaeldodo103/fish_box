@@ -991,8 +991,22 @@ void ts_step(float dt)
     int64_t t_bb1 = esp_timer_get_time();
     food_step(sim_dt);
     draw_food(b256);
+    /* 按深度从远（小）到近（大）依次绘制，避免远处的鱼盖住近处的鱼 */
+    int order[THEME_MAX_FISH];
     for (int i = 0; i < s_nfish; i++) {
-        fish_step_and_draw(&s_fish[i], sim_dt, b256);
+        order[i] = i;
+    }
+    for (int i = 1; i < s_nfish; i++) {
+        int v = order[i];
+        int j = i - 1;
+        while (j >= 0 && s_fish[order[j]].zk > s_fish[v].zk) {
+            order[j + 1] = order[j];
+            j--;
+        }
+        order[j + 1] = v;
+    }
+    for (int i = 0; i < s_nfish; i++) {
+        fish_step_and_draw(&s_fish[order[i]], sim_dt, b256);
     }
     int64_t t_fs1 = esp_timer_get_time();
     s_acc_t[PH_WEEDS] += t_wd1 - t_rs1;
