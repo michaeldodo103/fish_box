@@ -215,6 +215,7 @@ static void touch_poll(void)
     uint8_t b[7] = {0}; /* 原始帧 0x01..0x07（trec_push 只用前 6 字节） */
     bsp_touch_point_t pt;
     static int s_read_errs;
+    static bool x_fallback;
     if (bsp_touch_read(&pt) != ESP_OK) {
         /* 连续约 1s 读失败（触摸芯片进入待机/总线异常）：释放设备句柄，
          * 交给主循环低频重探测；芯片被摸醒后自动重新初始化接管 */
@@ -230,6 +231,19 @@ static void touch_poll(void)
     bool pressed = pt.pressed;
     uint16_t x = pt.x;
     uint16_t y = pt.y;
+    /* X 通道失效兜底：当前 CST820 的 X 恒报 1（0x03=0x00, 0x04=0x01），Y 正常。
+     * x<=2 不可能是真实触点（有效触摸区间约 22..237），此时把触点 X 压到圆屏中线 180，
+     * 光环/撒食/惊鱼仍按 Y 方向可用；日后读到有效 X 会自动退出兜底，无需重烧。 */
+    if (pressed && x <= 2) {
+        if (!x_fallback) {
+            x_fallback = true;
+            ESP_LOGW(TAG, "touch X stuck at %u -> fallback to x=180", (unsigned)x);
+        }
+        x = 180;
+    } else if (pressed && x_fallback) {
+        x_fallback = false;
+        ESP_LOGI(TAG, "touch X restored x=%u (fallback off)", (unsigned)x);
+    }
     if (pressed) {
         ts_touch_press((float)x, (float)y); /* 触点光环跟随手指 */
     }
