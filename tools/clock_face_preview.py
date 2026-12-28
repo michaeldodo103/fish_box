@@ -35,8 +35,8 @@ DIGITS = {
     "-": (0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00),
 }
 
-STYLES = ["emerald_diver", "panda_chrono", "octagon_sport", "ribbed_sport"]
-NAMES = ["翡翠潜水", "熊猫计时", "八角运动", "横纹运动"]
+STYLES = ["emerald_diver", "panda_chrono", "octagon_sport", "oak_digital"]
+NAMES = ["翡翠潜水", "熊猫计时", "八角运动", "橡树数显"]
 
 
 def clamp(v, lo, hi):
@@ -289,6 +289,14 @@ def date_window(cv, cx, cy, day, valid, frame_col, bg_col, digit_col):
 
 # ---------------- static face bakes ----------------
 
+def rrect_wh_sdf(dx, dy, hx, hy, cr):
+    qx = abs(dx) - (hx - cr)
+    qy = abs(dy) - (hy - cr)
+    ox = qx if qx > 0 else 0.0
+    oy = qy if qy > 0 else 0.0
+    return math.hypot(ox, oy) + min(max(qx, qy), 0.0) - cr
+
+
 def bake_emerald(cv, day, valid):
     inner, outer = (11, 74, 60), (7, 46, 38)
     cv.ring(CX, CY, 140.0, 168.0, lambda dx, dy, d: mix(inner, outer, (d - 140.0) / 28.0))
@@ -382,9 +390,14 @@ def bake_panda(cv, day, valid):
 
 
 def bake_octagon(cv, day, valid):
-    # octagon steel bezel, inner circle r=138
+    # octagon steel bezel: flat sides at 168 (same baseline as other faces),
+    # corners clipped by a R=177 circle so they hug the round screen (rounded corners)
+    R_CIRC = 177.0
+    R_OCT = 168.0 / math.cos(math.radians(22.5))  # apothem 168 -> circumradius 181.8
+    GRAD_DEN = 2.0 * 177.0 * 0.72
+
     def steel(dx, dy, d):
-        t = clamp((dx + dy) / (2.0 * 168.0 * 0.72) + 0.5, 0.0, 1.0)
+        t = clamp((dx + dy) / GRAD_DEN + 0.5, 0.0, 1.0)
         c = mix((116, 122, 128), (182, 188, 192), t)
         # brushed streaks
         c = scalec(c, 1.0 + 0.035 * math.sin(dx * 0.55 - dy * 0.35) + 0.02 * math.sin(dx * 1.7 + 0.7))
@@ -395,23 +408,26 @@ def bake_octagon(cv, day, valid):
             return None
         return c
 
-    x0, x1 = int(CX - 172), int(CX + 172)
-    for y in range(max(0, int(CY - 172)), min(H, int(CY + 173))):
+    x0, x1 = int(CX - 179), int(CX + 179)
+    for y in range(max(0, int(CY - 179)), min(H, int(CY + 180))):
         dy = y + 0.5 - CY
         for x in range(max(0, x0), min(W, x1 + 1)):
             dx = x + 0.5 - CX
-            s_oct = octagon_sdf(dx, dy, 168.0)
             d = math.hypot(dx, dy)
-            cov = clamp(0.5 - max(s_oct, 138.0 - d), 0.0, 1.0)
+            if d > R_CIRC + 0.5:
+                continue
+            s_oct = octagon_sdf(dx, dy, R_OCT)
+            s_out = max(s_oct, d - R_CIRC)
+            cov = clamp(0.5 - max(s_out, 138.0 - d), 0.0, 1.0)
             if cov <= 0.0:
                 continue
-            t = clamp((dx + dy) / (2.0 * 168.0 * 0.72) + 0.5, 0.0, 1.0)
+            t = clamp((dx + dy) / GRAD_DEN + 0.5, 0.0, 1.0)
             c = mix((116, 122, 128), (182, 188, 192), t)
             c = scalec(c, 1.0 + 0.035 * math.sin(dx * 0.55 - dy * 0.35) + 0.02 * math.sin(dx * 1.7 + 0.7))
             u = (dx * 0.58 + dy * 0.81 - 34.0) / 30.0
             sp = 26.0 * math.exp(-u * u)
             c = addc(c, sp, sp, sp)
-            if s_oct > -3.0:
+            if s_out > -3.0:
                 c = addc(c, 22, 24, 26)
             if d - 138.0 < 3.0:
                 c = scalec(c, 0.72)
@@ -425,10 +441,10 @@ def bake_octagon(cv, day, valid):
         return scalec(c, k)
 
     cv.disc(CX, CY, 136.0, dial)
-    # 8 hex screws at r=148
+    # 8 hex screws at r=150 (inside the 168 flat sides)
     for k in range(8):
         ang = k * 45.0
-        sx, sy = polar(ang, 148.0)
+        sx, sy = polar(ang, 150.0)
         pts = []
         for j in range(6):
             a = math.radians(ang + 30.0 + j * 60.0)
@@ -452,64 +468,94 @@ def bake_octagon(cv, day, valid):
     date_window(cv, 270.0, 180.0, day, valid, (156, 163, 169), (238, 240, 238), (18, 22, 28))
 
 
-def bake_ribbed(cv, day, valid):
-    # cushion (rounded square) steel bezel: outer hs=168 cr=56, dial hs=136 cr=44
-    for y in range(max(0, int(CY - 172)), min(H, int(CY + 173))):
+def bake_oak(cv, day, valid):
+    # olive "CasiOak"-style octagon: full octagon apothem 160.5 fits inside the round screen
+    # (circumradius 173.7, no corner clipping); 8 faceted bezel faces, 4 diagonal screws,
+    # charcoal fine-ribbed dial, thick white lume bars, 3 o'clock LCD date window.
+    R_OUT = 160.5 / math.cos(math.radians(22.5))
+    R_DIAL = 128.0 / math.cos(math.radians(22.5))
+    LX, LY = -0.50, -0.86
+    bd, bl = (36, 44, 34), (98, 108, 88)
+    d0, d1 = (11, 14, 13), (23, 27, 23)
+    for y in range(H):
         dy = y + 0.5 - CY
-        for x in range(max(0, int(CX - 172)), min(W, int(CX + 173))):
+        for x in range(W):
             dx = x + 0.5 - CX
-            s_out = rrect_sdf(dx, dy, 168.0, 56.0)
-            s_dial = rrect_sdf(dx, dy, 136.0, 44.0)
-            if s_out > 0.5 or s_dial < -0.5:
+            if abs(dx) > 176 or abs(dy) > 176:
                 continue
-            cov_out = clamp(0.5 - s_out, 0.0, 1.0)
-            cov_in = clamp(0.5 + s_dial, 0.0, 1.0)
-            cov = cov_out * cov_in
-            if cov <= 0.0:
+            s_out = octagon_sdf(dx, dy, R_OUT)
+            if s_out > 1.0:
                 continue
-            t = clamp((dy / 168.0) * 0.5 + 0.5, 0.0, 1.0)
-            c = mix((134, 140, 147), (198, 204, 210), t)
-            c = scalec(c, 1.0 + 0.028 * math.sin(dy * 1.9 + 0.03 * math.sin(dx * 0.11)))
-            u = (dy + 78.0) / 26.0
-            sp = 22.0 * math.exp(-u * u)
-            c = addc(c, sp, sp, sp)
-            if -s_out < 2.5:
-                c = addc(c, 20, 22, 24)
-            if -s_dial < 4.5:
-                c = mix(c, (26, 29, 35), clamp((4.5 + s_dial) / 3.0, 0.0, 1.0))
-            cv.put(x, y, c, cov)
-
-    # dial: deep blue with horizontal ribs
-    def dial(dx, dy, s):
-        d = math.hypot(dx, dy)
-        c = mix((10, 33, 64), (6, 20, 40), clamp(d / 136.0, 0.0, 1.0))
-        # rib period 7 px in y: bright ridge + dark groove
-        ph = ((dy + 3.5) / 7.0) % 1.0
-        k = 1.0 + 0.13 * math.cos(2.0 * PI * ph) + 0.05 * math.cos(4.0 * PI * ph)
-        c = scalec(c, k)
-        # gentle horizontal specular
-        c = addc(c, 8 * math.exp(-((dx - 0.0) / 150.0) ** 2), 10 * math.exp(-((dx) / 150.0) ** 2),
-                 12 * math.exp(-((dx) / 150.0) ** 2))
-        return c
-
-    cv.rrect(CX, CY, 136.0, 44.0, dial)
-    # inner lip line
-    for y in range(max(0, int(CY - 140)), min(H, int(CY + 141))):
+            cov = clamp(0.5 - s_out, 0.0, 1.0)
+            s_in = octagon_sdf(dx, dy, R_DIAL)
+            if s_in >= 0.0:
+                ang = math.atan2(dy, dx)
+                k = round(ang / (PI / 4.0))
+                nk = k * PI / 4.0
+                light = math.cos(nk) * LX + math.sin(nk) * LY
+                lum = 0.5 + 0.5 * light
+                c = mix(bd, bl, lum)
+                c = scalec(c, 0.84 + 0.20 * clamp(s_in / 32.0, 0.0, 1.0))
+                fr = abs(((ang / (PI / 4.0)) + 0.5) % 1.0 - 0.5)
+                if fr > 0.455:
+                    c = scalec(c, 0.70)
+                if 6.0 < s_in < 9.0:
+                    c = addc(c, 10, 10, 10)
+                if s_in < 4.0:
+                    c = scalec(c, 0.55 + 0.11 * s_in)
+                if s_out > -2.6:
+                    c = addc(c, 24 * lum, 24 * lum, 25 * lum)
+                cv.put(x, y, c, cov)
+                if s_in > 0.0:
+                    continue
+            d = math.hypot(dx, dy)
+            c = mix(d0, d1, clamp(d / 136.0, 0.0, 1.0))
+            c = scalec(c, 1.0 + 0.045 * math.cos(2 * PI * (dy + 1.5) / 5.0))
+            covd = clamp(0.5 - s_in, 0.0, 1.0)
+            cv.put(x, y, c, cov * covd)
+    # bezel screws on the four diagonals
+    for ang in (45.0, 135.0, 225.0, 315.0):
+        sx, sy = polar(ang, 153.0)
+        cv.disc(sx, sy, 7.0, (18, 21, 24))
+        cv.disc(sx + 0.5, sy + 0.5, 5.6, (70, 76, 82))
+        cv.disc(sx, sy, 4.6, (98, 108, 88))
+        cv.capsule(sx - 2.8, sy - 2.8, sx + 2.8, sy + 2.8, 0.8, 0.8, (26, 29, 32))
+        cv.capsule(sx - 2.8, sy + 2.8, sx + 2.8, sy - 2.8, 0.8, 0.8, (26, 29, 32))
+    # dial inner lip line
+    for y in range(H):
         dy = y + 0.5 - CY
-        for x in range(max(0, int(CX - 140)), min(W, int(CX + 141))):
+        for x in range(W):
             dx = x + 0.5 - CX
-            s = rrect_sdf(dx, dy, 136.0, 44.0)
-            if -2.4 < s < 0.5:
-                cv.put(x, y, (6, 14, 24), 0.75)
-    # double-bar hour markers
-    steel, lume = (190, 197, 202), (200, 220, 242)
+            s_in = octagon_sdf(dx, dy, R_DIAL)
+            if -2.6 < s_in < 0.6:
+                cov = clamp(min(0.5 - abs(s_in + 1.0) / 1.6, 0.5), 0.0, 1.0)
+                cv.put(x, y, (4, 6, 8), 0.75 * cov)
+    # thick white lume hour markers: 12 double bar, others single (3 o'clock = LCD)
+    white, lume = (234, 239, 241), (206, 228, 246)
     for h in range(1, 12):
         if h == 3:
             continue
-        bar_marker(cv, h * 30.0, 98.0, 126.0, 4.2, 2.5, steel, lume)
-    bar_marker(cv, 0.0, 98.0, 128.0, 4.4, 2.7, steel, lume)
-    # date window
-    date_window(cv, 268.0, 180.0, day, valid, (156, 163, 169), (238, 241, 244), (14, 18, 24))
+        arc_bar(cv, h * 30.0, 92.0, 122.0, 4.8, white, 1.0)
+        arc_bar(cv, h * 30.0, 92.0, 122.0, 2.64, lume, 1.0)
+    bar_marker(cv, 0.0, 92.0, 122.0, 6.6, 3.7, white, lume)
+    # 3 o'clock LCD date window (46x28 rounded rect)
+    lx, ly = 272.0, 180.0
+    for y in range(int(ly - 16), int(ly + 16)):
+        for x in range(int(lx - 26), int(lx + 26)):
+            dx = x + 0.5 - lx
+            dy = y + 0.5 - ly
+            so = rrect_wh_sdf(dx, dy, 23.0, 14.0, 3.6)
+            if so > 0.5:
+                continue
+            cvo = clamp(0.5 - so, 0.0, 1.0)
+            si = rrect_wh_sdf(dx, dy, 20.25, 11.25, 2.25)
+            if si < -0.25:
+                c = mix((150, 162, 150), (184, 194, 182), clamp((dy + 11.25) / 22.5, 0.0, 1.0))
+                cv.put(x, y, c, cvo)
+            else:
+                cv.put(x, y, (52, 58, 62), cvo)
+    txt = f"{day:02d}" if valid else "--"
+    cv.text(lx, ly, txt, 2, (18, 24, 20))
 
 
 # ---------------- dynamic hands ----------------
@@ -568,17 +614,17 @@ def draw_hands(cv, style, hh, mm, ss, valid):
         cv.disc(CX, CY, 5.2, (200, 208, 212))
         cv.disc(CX, CY, 2.2, (120, 128, 132))
     else:
-        steel, lume2, lsec = (217, 223, 225), (200, 220, 242), (245, 250, 252)
-        hand(cv, ah, 16.0, 78.0, 4.25, 4.25, steel, lume2, 1.8, 4.0, 68.0)
-        hand(cv, am, 18.0, 112.0, 3.25, 3.25, steel, lume2, 1.4, 2.0, 102.0)
-        hand(cv, asec, 22.0, 132.0, 0.7, 0.7, lsec)
-        bx, by = polar(asec, -17.0)
-        cv.disc(bx, by, 3.0, lsec)
-        cv.disc(CX, CY, 5.0, (205, 212, 216))
-        cv.disc(CX, CY, 2.0, (90, 96, 102))
+        steel, lume2, lsec = (222, 228, 231), (204, 226, 244), (236, 240, 242)
+        hand(cv, ah, 17.0, 78.0, 4.6, 4.6, steel, lume2, 2.0, 4.0, 66.0)
+        hand(cv, am, 19.0, 112.0, 3.5, 3.5, steel, lume2, 1.5, 2.0, 100.0)
+        hand(cv, asec, 22.0, 132.0, 0.75, 0.75, lsec)
+        bx, by = polar(asec, -16.0)
+        cv.disc(bx, by, 3.2, lsec)
+        cv.disc(CX, CY, 5.6, (196, 204, 208))
+        cv.disc(CX, CY, 2.2, (84, 90, 96))
 
 
-BAKERS = [bake_emerald, bake_panda, bake_octagon, bake_ribbed]
+BAKERS = [bake_emerald, bake_panda, bake_octagon, bake_oak]
 
 
 def render(style, hh=10, mm=9, ss=36, day=28, valid=True):

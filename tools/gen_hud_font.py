@@ -33,8 +33,8 @@ CJK_SETS = [
     "热带中式加勒比日式北冰洋",
     "水族馆时钟",
     "表盘",
-    # clock faces (M3.14): 翡翠潜水 / 熊猫计时 / 八角运动 / 横纹运动
-    "翡翠潜水熊猫计时八角运动横纹",
+    # clock faces (M3.14): 翡翠潜水 / 熊猫计时 / 八角运动 / 橡树数显
+    "翡翠潜水熊猫计时八角运动橡树数显",
     # inspired names kept for reference/aliases in console output
     "绿水鬼三眼皇家橡树百达翡丽鹦鹉螺",
     # M3.14 clock HUD
