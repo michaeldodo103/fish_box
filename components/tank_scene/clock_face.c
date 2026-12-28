@@ -777,7 +777,7 @@ static void build_tables_octagon(void)
     }
     for (int i = 0; i < 1440; i++) {
         float s = (float)(i - 719) * 0.5f;
-        float t = clampf(s * (1.0f / (2.0f * 177.0f * 0.72f)) + 0.5f, 0.0f, 1.0f);
+        float t = clampf(s * (1.0f / (2.0f * 170.0f * 0.72f)) + 0.5f, 0.0f, 1.0f);
         s_steel_lut[i] = c565(mix_rgb(s0, s1, t));
     }
     for (int x = 0; x < CF_W; x++) {
@@ -1005,14 +1005,14 @@ static void bake_octagon(uint16_t *bg, int mday, bool valid)
 {
     init_shared_tables();
     build_tables_octagon();
-    int iy0 = (int)floorf(CF_CY - 178.0f), iy1 = (int)ceilf(CF_CY + 178.0f);
+    int iy0 = (int)floorf(CF_CY - 171.0f), iy1 = (int)ceilf(CF_CY + 171.0f);
     if (iy0 < 0) {
         iy0 = 0;
     }
     if (iy1 > CF_H - 1) {
         iy1 = CF_H - 1;
     }
-    int ix0 = (int)floorf(CF_CX - 178.0f), ix1 = (int)ceilf(CF_CX + 178.0f);
+    int ix0 = (int)floorf(CF_CX - 171.0f), ix1 = (int)ceilf(CF_CX + 171.0f);
     if (ix0 < 0) {
         ix0 = 0;
     }
@@ -1036,7 +1036,7 @@ static void bake_octagon(uint16_t *bg, int mday, bool valid)
             if (dg > mx) {
                 mx = dg;
             }
-            int cov_oct256 = 43136 - 128 * mx; /* 平边 apothem 168 px（mx=336 为边沿） */
+            int cov_oct256 = 41856 - 128 * mx; /* 平边 apothem 163 px（mx=326 为边沿） */
             if (cov_oct256 <= 0) {
                 continue;
             }
@@ -1044,15 +1044,15 @@ static void bake_octagon(uint16_t *bg, int mday, bool valid)
                 cov_oct256 = 256;
             }
             int r4 = dx2 * dx2 + dy4;
-            int near_edge = (mx > 330); /* 距平边 < 3 px */
+            int near_edge = (mx > 320); /* 距平边 < 3 px */
             int cov_out256 = cov_oct256;
-            if (r4 > 124609) { /* d > 176.5：外轮廓圆 R=177（角部贴合圆屏） */
+            if (r4 > 114921) { /* d > 169.5：外轮廓圆 R=170（可见区 r≈172，角部贴合不裁边） */
                 float d = fast_sqrt((float)r4) * 0.5f;
-                float cv = 177.5f - d;
+                float cv = 170.5f - d;
                 if (cv <= 0.0f) {
-                    continue; /* d >= 177.5 */
+                    continue; /* d >= 170.5 */
                 }
-                if (d > 174.0f) {
+                if (d > 167.0f) {
                     near_edge = 1;
                 }
                 int covc = (int)(cv * 256.0f + 0.5f);
@@ -1103,7 +1103,7 @@ static void bake_octagon(uint16_t *bg, int mday, bool valid)
         }
     }
     fill_ring(bg, CF_CX, CF_CY, 136.0f, 138.4f, rgb565(52, 56, 62), (int)(0.95f * 256.0f));
-    /* 8 颗六角螺丝（r=150，落在 168 平边内） */
+    /* 8 颗六角螺丝（r=150，落在 163 平边内） */
     for (int k = 0; k < 8; k++) {
         float ang = (float)k * 45.0f;
         pt_t sc = polar(ang, 150.0f);
@@ -1131,8 +1131,8 @@ static void bake_octagon(uint16_t *bg, int mday, bool valid)
     draw_date(bg, 270.0f, 180.0f, mday, valid, rgb565(156, 163, 169), rgb565(238, 240, 238), rgb565(18, 22, 28));
 }
 
-/* 橡树数显（军绿表圈农家橡树风格）：八角表壳（apothem 160.5、外接 173.7，完整落在圆屏内、
- * 不裁边）+ 8 切面明暗 + 四角螺丝 + 炭黑细横纹盘面 + 粗白夜光时标 + 3 点位 LCD 日期窗。 */
+/* 橡树数显（军绿表圈农家橡树风格）：八角表壳（apothem 156、外接 168.8，完整落在圆屏可见区
+ * r≈172 内、不裁边）+ 8 切面明暗 + 四角螺丝 + 炭黑细横纹盘面 + 粗白夜光时标 + 3 点位 LCD 日期窗。 */
 static void bake_oak(uint16_t *bg, int mday, bool valid)
 {
     init_shared_tables();
@@ -1159,14 +1159,14 @@ static void bake_oak(uint16_t *bg, int mday, bool valid)
             } else if (dg2 > mid) {
                 mid = dg2;
             }
-            int cov_out = 41216 - 128 * hi; /* 外八角 apothem 160.5 */
+            int cov_out = 40064 - 128 * hi; /* 外八角 apothem 156 */
             if (cov_out <= 0) {
                 continue;
             }
             if (cov_out > 256) {
                 cov_out = 256;
             }
-            int s_in2 = hi - 256; /* 内盘 apothem 128 */
+            int s_in2 = hi - 250; /* 内盘 apothem 125 */
             if (s_in2 >= 0) {
                 int face;
                 if (ax2 >= ay2 && ax2 >= dg2) {
@@ -1177,7 +1177,7 @@ static void bake_oak(uint16_t *bg, int mday, bool valid)
                     face = (dx2 >= 0) ? ((dy2 >= 0) ? 4 : 7) : ((dy2 >= 0) ? 5 : 6);
                 }
                 uint16_t c = s_oak_face[face];
-                int k256 = 215 + ((s_in2 * 4) / 5); /* 径向 0.84→1.04 */
+                int k256 = 215 + ((s_in2 * 53) >> 6); /* 径向 0.84→1.04 */
                 if (hi - mid <= 4) {
                     k256 = (k256 * 179) >> 8; /* 切面交界暗槽 */
                 }
@@ -1187,7 +1187,7 @@ static void bake_oak(uint16_t *bg, int mday, bool valid)
                 } else if (s_in2 <= 12) {
                     c = mul565(c, 141 + 14 * s_in2); /* 内缘阴影 0.55→1.0 */
                 }
-                if (hi >= 316) {
+                if (hi >= 307) {
                     int hv = s_oak_hl[face]; /* 外缘倒角高光 */
                     c = add565(c, hv, hv, hv);
                 }
@@ -1210,9 +1210,9 @@ static void bake_oak(uint16_t *bg, int mday, bool valid)
             }
         }
     }
-    /* 表圈四角螺丝（斜角方向 r=153） */
+    /* 表圈四角螺丝（斜角方向 r=140.5，位于表圈中线） */
     for (int k = 0; k < 4; k++) {
-        pt_t sc = polar(45.0f + (float)k * 90.0f, 153.0f);
+        pt_t sc = polar(45.0f + (float)k * 90.0f, 140.5f);
         fill_disc(bg, sc.x, sc.y, 7.0f, rgb565(18, 21, 24), 256);
         fill_disc(bg, sc.x + 0.5f, sc.y + 0.5f, 5.6f, rgb565(70, 76, 82), 256);
         fill_disc(bg, sc.x, sc.y, 4.6f, rgb565(98, 108, 88), 256);
@@ -1226,11 +1226,11 @@ static void bake_oak(uint16_t *bg, int mday, bool valid)
             continue;
         }
         float ang = (float)h * 30.0f;
-        pt_t a = polar(ang, 92.0f), b = polar(ang, 122.0f);
+        pt_t a = polar(ang, 89.0f), b = polar(ang, 119.0f);
         capsule(bg, a.x, a.y, b.x, b.y, 4.8f, 4.8f, white, 256);
         capsule(bg, a.x, a.y, b.x, b.y, 2.64f, 2.64f, lume, 256);
     }
-    bake_bar_marker(bg, 0.0f, 92.0f, 122.0f, 6.6f, 3.7f, white, lume);
+    bake_bar_marker(bg, 0.0f, 89.0f, 119.0f, 6.6f, 3.7f, white, lume);
     /* 3 点 LCD 日期窗（中心 272,180；46x28 圆角矩形） */
     const int ccx = 272, ccy = 180;
     for (int y = ccy - 15; y <= ccy + 15; y++) {
@@ -1419,7 +1419,7 @@ void clk_face_draw(int style, int hh, int mm, int ss, bool valid)
         const uint16_t lsec = rgb565(236, 240, 242);
         hand_caps(ah, 17.0f, 78.0f, 4.6f, 4.6f, steel, true, 2.0f, 4.0f, 66.0f, lume2, 6.6f);
         hand_caps(am, 19.0f, 112.0f, 3.5f, 3.5f, steel, true, 1.5f, 2.0f, 100.0f, lume2, 5.2f);
-        hand_caps(as, 22.0f, 132.0f, 0.75f, 0.75f, lsec, false, 0.0f, 0.0f, 0.0f, 0, 2.6f);
+        hand_caps(as, 22.0f, 125.0f, 0.75f, 0.75f, lsec, false, 0.0f, 0.0f, 0.0f, 0, 2.6f);
         pt_t bp = polar(as, -16.0f);
         fill_disc(ts_fb, bp.x, bp.y, 3.2f, lsec, 256);
         dirty_disc(bp.x, bp.y, 4.2f);

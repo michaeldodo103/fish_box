@@ -390,11 +390,11 @@ def bake_panda(cv, day, valid):
 
 
 def bake_octagon(cv, day, valid):
-    # octagon steel bezel: flat sides at 168 (same baseline as other faces),
-    # corners clipped by a R=177 circle so they hug the round screen (rounded corners)
-    R_CIRC = 177.0
-    R_OCT = 168.0 / math.cos(math.radians(22.5))  # apothem 168 -> circumradius 181.8
-    GRAD_DEN = 2.0 * 177.0 * 0.72
+    # octagon steel bezel: flat sides at 163, corners clipped by a R=170 circle so the
+    # whole silhouette stays inside the visible round screen (r~172) with no cut corner
+    R_CIRC = 170.0
+    R_OCT = 163.0 / math.cos(math.radians(22.5))  # apothem 163 -> circumradius 176.4
+    GRAD_DEN = 2.0 * 170.0 * 0.72
 
     def steel(dx, dy, d):
         t = clamp((dx + dy) / GRAD_DEN + 0.5, 0.0, 1.0)
@@ -469,11 +469,14 @@ def bake_octagon(cv, day, valid):
 
 
 def bake_oak(cv, day, valid):
-    # olive "CasiOak"-style octagon: full octagon apothem 160.5 fits inside the round screen
-    # (circumradius 173.7, no corner clipping); 8 faceted bezel faces, 4 diagonal screws,
-    # charcoal fine-ribbed dial, thick white lume bars, 3 o'clock LCD date window.
-    R_OUT = 160.5 / math.cos(math.radians(22.5))
-    R_DIAL = 128.0 / math.cos(math.radians(22.5))
+    # olive CasiOak-style octagon: apothem 156 -> circumradius 168.8, all 8 corners stay
+    # inside the visible circle (r~172) like emerald/panda (168), no clipping;
+    # 8 faceted bezel faces, 4 screws, charcoal fine-ribbed dial, thick white lume bars,
+    # 3 o'clock LCD date window.
+    A_OUT = 156.0
+    A_DIAL = 125.0
+    R_OUT = A_OUT / math.cos(math.radians(22.5))
+    R_DIAL = A_DIAL / math.cos(math.radians(22.5))
     LX, LY = -0.50, -0.86
     bd, bl = (36, 44, 34), (98, 108, 88)
     d0, d1 = (11, 14, 13), (23, 27, 23)
@@ -495,7 +498,7 @@ def bake_oak(cv, day, valid):
                 light = math.cos(nk) * LX + math.sin(nk) * LY
                 lum = 0.5 + 0.5 * light
                 c = mix(bd, bl, lum)
-                c = scalec(c, 0.84 + 0.20 * clamp(s_in / 32.0, 0.0, 1.0))
+                c = scalec(c, 0.84 + 0.20 * clamp(s_in / (A_OUT - A_DIAL), 0.0, 1.0))
                 fr = abs(((ang / (PI / 4.0)) + 0.5) % 1.0 - 0.5)
                 if fr > 0.455:
                     c = scalec(c, 0.70)
@@ -515,7 +518,7 @@ def bake_oak(cv, day, valid):
             cv.put(x, y, c, cov * covd)
     # bezel screws on the four diagonals
     for ang in (45.0, 135.0, 225.0, 315.0):
-        sx, sy = polar(ang, 153.0)
+        sx, sy = polar(ang, 140.5)
         cv.disc(sx, sy, 7.0, (18, 21, 24))
         cv.disc(sx + 0.5, sy + 0.5, 5.6, (70, 76, 82))
         cv.disc(sx, sy, 4.6, (98, 108, 88))
@@ -535,9 +538,9 @@ def bake_oak(cv, day, valid):
     for h in range(1, 12):
         if h == 3:
             continue
-        arc_bar(cv, h * 30.0, 92.0, 122.0, 4.8, white, 1.0)
-        arc_bar(cv, h * 30.0, 92.0, 122.0, 2.64, lume, 1.0)
-    bar_marker(cv, 0.0, 92.0, 122.0, 6.6, 3.7, white, lume)
+        arc_bar(cv, h * 30.0, 89.0, 119.0, 4.8, white, 1.0)
+        arc_bar(cv, h * 30.0, 89.0, 119.0, 2.64, lume, 1.0)
+    bar_marker(cv, 0.0, 89.0, 119.0, 6.6, 3.7, white, lume)
     # 3 o'clock LCD date window (46x28 rounded rect)
     lx, ly = 272.0, 180.0
     for y in range(int(ly - 16), int(ly + 16)):
@@ -617,7 +620,7 @@ def draw_hands(cv, style, hh, mm, ss, valid):
         steel, lume2, lsec = (222, 228, 231), (204, 226, 244), (236, 240, 242)
         hand(cv, ah, 17.0, 78.0, 4.6, 4.6, steel, lume2, 2.0, 4.0, 66.0)
         hand(cv, am, 19.0, 112.0, 3.5, 3.5, steel, lume2, 1.5, 2.0, 100.0)
-        hand(cv, asec, 22.0, 132.0, 0.75, 0.75, lsec)
+        hand(cv, asec, 22.0, 125.0, 0.75, 0.75, lsec)
         bx, by = polar(asec, -16.0)
         cv.disc(bx, by, 3.2, lsec)
         cv.disc(CX, CY, 5.6, (196, 204, 208))
