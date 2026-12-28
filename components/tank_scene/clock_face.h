@@ -9,7 +9,7 @@
  * 表盘外径 168 px（圆心 180,180），外圈 12 px 露出压暗背景。
  */
 
-#define CLK_STYLE_COUNT 4
+#define CLK_STYLE_COUNT 5
 #define CLK_FACE_R_OUT 168.0f
 
 const char *clk_style_id(int idx);   /* "emerald_diver" ... */

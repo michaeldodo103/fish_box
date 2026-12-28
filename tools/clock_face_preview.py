@@ -35,8 +35,58 @@ DIGITS = {
     "-": (0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00),
 }
 
-STYLES = ["emerald_diver", "panda_chrono", "octagon_sport", "oak_digital"]
-NAMES = ["翡翠潜水", "熊猫计时", "八角运动", "橡树数显"]
+STYLES = ["emerald_diver", "panda_chrono", "octagon_sport", "oak_digital", "mrg_gassan"]
+NAMES = ["翡翠潜水", "熊猫计时", "八角运动", "橡树数显", "MR-G 月山"]
+
+# 5x7 font (bit4 = left column) for bezel / brand lettering
+FONT5 = {
+    "0": DIGITS["0"], "1": DIGITS["1"], "2": DIGITS["2"], "3": DIGITS["3"], "4": DIGITS["4"],
+    "5": DIGITS["5"], "6": DIGITS["6"], "7": DIGITS["7"], "8": DIGITS["8"], "9": DIGITS["9"],
+    "-": DIGITS["-"],
+    "A": (0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11),
+    "B": (0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E),
+    "C": (0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E),
+    "D": (0x1E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1E),
+    "E": (0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F),
+    "F": (0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10),
+    "G": (0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0E),
+    "H": (0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11),
+    "I": (0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E),
+    "J": (0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C),
+    "K": (0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11),
+    "L": (0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F),
+    "M": (0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11),
+    "N": (0x11, 0x11, 0x19, 0x15, 0x13, 0x11, 0x11),
+    "O": (0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E),
+    "P": (0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10),
+    "Q": (0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D),
+    "R": (0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11),
+    "S": (0x0E, 0x11, 0x10, 0x0E, 0x01, 0x11, 0x0E),
+    "T": (0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04),
+    "U": (0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E),
+    "V": (0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04),
+    "W": (0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11),
+    "X": (0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11),
+    "Y": (0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04),
+    "Z": (0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F),
+    ".": (0x00, 0x00, 0x00, 0x00, 0x00, 0x06, 0x06),
+    " ": (0x00,) * 7,
+}
+
+# 3x5 small font (bit2 = left) for rehaut labels / subdial lettering
+FONT3 = {
+    "A": (2, 5, 7, 5, 5), "B": (6, 5, 6, 5, 6), "C": (3, 4, 4, 4, 3), "D": (6, 5, 5, 5, 6),
+    "E": (7, 4, 6, 4, 7), "F": (7, 4, 6, 4, 4), "G": (3, 4, 5, 5, 3), "H": (5, 5, 7, 5, 5),
+    "I": (7, 2, 2, 2, 7), "J": (1, 1, 1, 5, 2), "K": (5, 5, 6, 5, 5), "L": (4, 4, 4, 4, 7),
+    "M": (5, 7, 7, 5, 5), "N": (5, 7, 5, 5, 5), "O": (2, 5, 5, 5, 2), "P": (6, 5, 6, 4, 4),
+    "Q": (2, 5, 5, 6, 3), "R": (6, 5, 6, 5, 5), "S": (3, 4, 2, 1, 6), "T": (7, 2, 2, 2, 2),
+    "U": (5, 5, 5, 5, 7), "V": (5, 5, 5, 5, 2), "W": (5, 5, 7, 7, 5), "X": (5, 5, 2, 5, 5),
+    "Y": (5, 5, 2, 2, 2), "Z": (7, 1, 2, 4, 7),
+    "0": (7, 5, 5, 5, 7), "1": (2, 6, 2, 2, 7), "2": (6, 1, 2, 4, 7), "3": (6, 1, 2, 1, 6),
+    "4": (5, 5, 7, 1, 1), "5": (7, 4, 6, 1, 6), "6": (3, 4, 7, 5, 7), "7": (7, 1, 2, 2, 2),
+    "8": (7, 5, 7, 5, 7), "9": (7, 5, 7, 1, 6),
+    ".": (0, 0, 0, 0, 2), "-": (0, 0, 7, 0, 0), " ": (0, 0, 0, 0, 0),
+}
 
 
 def clamp(v, lo, hi):
@@ -285,6 +335,95 @@ def date_window(cv, cx, cy, day, valid, frame_col, bg_col, digit_col):
                 cv.put(x, y, frame_col, cov_out)
     txt = f"{day:02d}" if valid else "--"
     cv.text(cx, cy, txt, 2, digit_col)
+
+
+def text5(cv, cx, cy, s, sc, col, gap=None, shadow=None):
+    """Centered 5x7 text; gap in px. Optional drop shadow (offset +1,+1)."""
+    gap = sc if gap is None else gap
+    n = len(s)
+    cw = 5 * sc
+    tw = n * cw + (n - 1) * gap
+    x0 = cx - tw / 2.0
+    y0 = cy - 7 * sc / 2.0
+    passes = ([(shadow, 1, 1)] if shadow else []) + [(col, 0, 0)]
+    for pcol, ox, oy in passes:
+        for i, ch in enumerate(s):
+            rows = FONT5.get(ch)
+            if not rows:
+                continue
+            for ry, bits in enumerate(rows):
+                for cxi in range(5):
+                    if bits & (1 << (4 - cxi)):
+                        px0 = int(round(x0 + i * (cw + gap) + cxi * sc)) + ox
+                        py0 = int(round(y0 + ry * sc)) + oy
+                        for yy in range(sc):
+                            for xx in range(sc):
+                                cv.put(px0 + xx, py0 + yy, pcol, 1.0)
+
+
+def text3(cv, cx, cy, s, sc, col, gap=None, shadow=None):
+    """Centered 3x5 text; gap in px."""
+    gap = sc if gap is None else gap
+    n = len(s)
+    cw = 3 * sc
+    tw = n * cw + (n - 1) * gap
+    x0 = cx - tw / 2.0
+    y0 = cy - 5 * sc / 2.0
+    passes = ([(shadow, 1, 1)] if shadow else []) + [(col, 0, 0)]
+    for pcol, ox, oy in passes:
+        for i, ch in enumerate(s):
+            rows = FONT3.get(ch)
+            if not rows:
+                continue
+            for ry, bits in enumerate(rows):
+                for cxi in range(3):
+                    if bits & (1 << (2 - cxi)):
+                        px0 = int(round(x0 + i * (cw + gap) + cxi * sc)) + ox
+                        py0 = int(round(y0 + ry * sc)) + oy
+                        for yy in range(sc):
+                            for xx in range(sc):
+                                cv.put(px0 + xx, py0 + yy, pcol, 1.0)
+
+
+def arc_text(cv, s, ang_c, r, sc, col, font, gap_px=2, shadow=None, ocx=CX, ocy=CY):
+    """Text along a circle around (ocx, ocy): chars spaced evenly around ang_c (0=12 o'clock).
+    Per-pixel inverse mapping with 2x2 supersampling for clean AA."""
+    n = len(s)
+    w = 3 if font is FONT3 else 5
+    h = 5 if font is FONT3 else 7
+    step = (w * sc + gap_px) / r * 57.29578
+    for i, ch in enumerate(s):
+        rows = font.get(ch)
+        if ch == " " or not rows:
+            continue
+        ang = ang_c + (i - (n - 1) / 2.0) * step
+        a = math.radians(ang)
+        cx = ocx + math.sin(a) * r
+        cy = ocy - math.cos(a) * r
+        ca, sa = math.cos(a), math.sin(a)
+        ext = (w * sc + h * sc) / 2.0 + 1.5
+        passes = ([(shadow, 1.0, 1.0)] if shadow else []) + [(col, 0.0, 0.0)]
+        x0 = int(math.floor(cx - ext))
+        x1 = int(math.ceil(cx + ext))
+        y0 = int(math.floor(cy - ext))
+        y1 = int(math.ceil(cy + ext))
+        for pcol, ox, oy in passes:
+            for py in range(y0, y1 + 1):
+                for px in range(x0, x1 + 1):
+                    cov = 0.0
+                    for sy in (0.25, 0.75):
+                        for sx in (0.25, 0.75):
+                            fx = px + sx - ox - cx
+                            fy = py + sy - oy - cy
+                            lx = fx * ca + fy * sa + w * sc / 2.0
+                            ly = -fx * sa + fy * ca + h * sc / 2.0
+                            if 0.0 <= lx < w * sc and 0.0 <= ly < h * sc:
+                                cxi = int(lx / sc)
+                                ry = int(ly / sc)
+                                if rows[ry] & (1 << (w - 1 - cxi)):
+                                    cov += 0.25
+                    if cov > 0.0:
+                        cv.put(px, py, pcol, cov)
 
 
 # ---------------- static face bakes ----------------
@@ -561,6 +700,284 @@ def bake_oak(cv, day, valid):
     cv.text(lx, ly, txt, 2, (18, 24, 20))
 
 
+# ---------------- MR-G Gassan (MRG-G2000GA-1ADR) ----------------
+MRG_OUT = 168.0      # bezel outer edge
+MRG_VIO = 170.6      # deep-violet titanium case rim
+MRG_IN = 131.0       # bezel inner edge (crystal edge)
+MRG_DIAL = 118.0     # dial radius (rehaut ring 118..131)
+P24 = (180.0, 124.0)   # 12 o'clock 24-hour subdial
+PWT = (108.0, 193.0)   # 8 o'clock world-time (hour/min) subdial
+P6 = (183.0, 252.0)    # 6 o'clock world-time 12h subdial
+PLCD = (283.0, 181.0)  # 3 o'clock LCD (weekday / NYC / CHI)
+PDATE = (253.0, 226.0)  # 4 o'clock diamond date window
+
+MRG_STEEL = (212, 216, 220)
+MRG_RED = (208, 34, 42)
+MRG_LUME = (236, 238, 238)
+
+
+def globe(cv, cx, cy, R):
+    lons = (-60.0, -30.0, 0.0, 30.0, 60.0)
+    lats = (-50.0, -25.0, 0.0, 25.0, 50.0)
+    for y in range(int(cy - R - 1), int(cy + R + 2)):
+        for x in range(int(cx - R - 1), int(cx + R + 2)):
+            dx = x + 0.5 - cx
+            dy = y + 0.5 - cy
+            d = math.hypot(dx, dy)
+            cov = clamp(R - d + 0.5, 0.0, 1.0)
+            if cov <= 0.0:
+                continue
+            u = dx / R
+            v = dy / R
+            lit = clamp(0.62 - 0.50 * (u * 0.5 + v * 0.8), 0.0, 1.0)
+            c = mix((16, 20, 26), (104, 110, 114), lit)
+            line = False
+            sv = math.sqrt(max(0.0, 1.0 - v * v))
+            for lo in lons:
+                xu = math.sin(math.radians(lo)) * sv
+                if abs(u - xu) < 0.055 / max(0.40, sv):
+                    line = True
+                    break
+            if not line:
+                for la in lats:
+                    yv = math.sin(math.radians(la))
+                    if abs(v - yv) < 0.055:
+                        line = True
+                        break
+            if line:
+                c = mix(c, (182, 188, 192), 0.80)
+            if d > R - 1.4:
+                c = scalec(c, 0.50)
+            cv.put(x, y, c, cov)
+
+
+def mrg_marker(cv, ang, r0, r1, off=0.0):
+    a = math.radians(ang)
+    px, py = math.cos(a), math.sin(a)
+    for sgn in ((-1.0, 1.0) if off > 0 else (0.0,)):
+        ox, oy = px * off * sgn, py * off * sgn
+        ax, ay = polar(ang, r0)
+        bx, by = polar(ang, r1)
+        cv.capsule(ax + ox, ay + oy, bx + ox, by + oy, 4.6, 4.6, (200, 30, 38))
+        cx0, cy0 = polar(ang, r0 + 3.6)
+        cx1, cy1 = polar(ang, r1 - 3.0)
+        cv.capsule(cx0 + ox, cy0 + oy, cx1 + ox, cy1 + oy, 2.9, 2.9, MRG_LUME)
+        cv.capsule(cx0 + ox, cy0 + oy, cx1 + ox, cy1 + oy, 1.2, 1.2, (216, 226, 198), 0.9)
+
+
+def sub_hand(cv, sx, sy, ang, tip, back, w0, w1, col):
+    a = math.radians(ang)
+    dx, dy = math.sin(a), -math.cos(a)
+    cv.capsule(sx - dx * back, sy - dy * back, sx + dx * tip, sy + dy * tip, w0, w1, col)
+
+
+def bake_mrg(cv, day, valid, wday=0):
+    # ---------- 1) big pass: violet rim / brushed Cobarion bezel / rehaut / dial
+    for y in range(H):
+        dy = y + 0.5 - CY
+        if abs(dy) > 171:
+            continue
+        for x in range(W):
+            dx = x + 0.5 - CX
+            if abs(dx) > 171:
+                continue
+            d = math.hypot(dx, dy)
+            if d > MRG_VIO + 0.5:
+                continue
+            if d >= MRG_OUT:
+                t = clamp((-dx * 0.55 - dy * 0.835) / (2 * 168 * 0.55) + 0.5, 0.0, 1.0)
+                c = mix((122, 74, 138), (42, 22, 52), t)
+                c = scalec(c, 1.0 + 0.10 * math.sin(dx * 1.3 + dy * 0.7) + 0.06 * math.sin(dx * 0.5 - dy * 1.9))
+                cov = clamp(MRG_VIO - d + 0.5, 0.0, 1.0)
+                cv.put(x, y, c, cov)
+                continue
+            if d >= MRG_IN:
+                t = clamp((dx * 0.60 + dy * 0.80) / (2 * 168 * 0.55) + 0.5, 0.0, 1.0)
+                c = mix((128, 132, 136), (50, 54, 60), t)
+                k = 1.0 + 0.045 * math.sin(dx * 0.55 - dy * 0.35) + 0.02 * math.sin(dx * 1.7 + 0.7)
+                c = scalec(c, k)
+                if d < 137.2:  # crescent mirror bevel
+                    tb = clamp((d - MRG_IN) / 6.2, 0.0, 1.0)
+                    c = mix((206, 210, 214), (138, 143, 148), tb)
+                elif d < 138.6:
+                    c = (36, 38, 42)
+                elif d < 141.0:
+                    c = scalec(c, 0.86)
+                if d > 165.0:
+                    lit = clamp((dx * 0.60 + dy * 0.80) / 168.0 * 0.5 + 0.5, 0.0, 1.0)
+                    c = addc(c, 12 + 16 * lit, 12 + 16 * lit, 13 + 16 * lit)
+                cv.put(x, y, c, 1.0)
+                continue
+            if d >= MRG_DIAL:
+                t = (d - MRG_DIAL) / (MRG_IN - MRG_DIAL)
+                light = clamp(0.5 + (dx * (-0.55) + dy * (-0.835)) / 240.0, 0.0, 1.0)
+                c = mix((8, 9, 12), (44, 48, 56), light)
+                c = scalec(c, 0.75 + 0.35 * t)
+                if d < MRG_DIAL + 1.2:
+                    c = scalec(c, 0.45)
+                cv.put(x, y, c, 1.0)
+                continue
+            c = mix((44, 48, 62), (17, 19, 29), clamp(d / MRG_DIAL, 0.0, 1.0))
+            c = scalec(c, 1.0 + 0.012 * math.sin(d * 2.2))
+            cv.put(x, y, c, 1.0)
+
+    # ---------- 2) rehaut minute ticks + function labels
+    for k in range(1, 60):
+        if k % 30 == 0:
+            continue
+        ang = k * 6.0
+        if k % 5 == 0:
+            arc_bar(cv, ang, 122.0, 129.6, 1.0, (200, 204, 210), 0.92)
+        else:
+            arc_bar(cv, ang, 125.0, 129.6, 0.62, (188, 192, 198), 0.72)
+    lab = (208, 211, 216)
+    for (s, a, r) in [("C", -20.0, 123.5), ("TIME", 17.5, 122.5), ("M", 30.5, 123.5), ("H", 40.0, 122.0),
+                      ("L", -33.0, 123.5), ("R", -41.5, 123.0),
+                      ("OFF", -136.0, 122.0), ("ON", -159.0, 121.5), ("NO", 162.5, 121.5), ("YES", 137.5, 122.0)]:
+        arc_text(cv, s, a, r, 1, lab, FONT3, gap_px=2.0)
+
+    # ---------- 3) 12 o'clock 24-hour subdial
+    x, y = P24
+    cv.ring(x, y, 35.2, 36.2, (156, 128, 62), 0.95)
+    cv.ring(x, y, 30.0, 35.2, lambda dx, dy, d: mix((210, 36, 44), (146, 18, 26), (d - 30.0) / 5.2))
+    cv.ring(x, y, 29.3, 30.4, (90, 16, 22), 0.95)
+    cv.disc(x, y, 29.6, lambda dx, dy, d: mix((84, 88, 102), (26, 28, 36), clamp(d / 29.6, 0.0, 1.0)))
+    for k in range(12):
+        if k in (0, 6):
+            continue
+        if k % 3 == 0:
+            arc_bar(cv, k * 30.0, 23.0, 28.4, 1.0, (232, 234, 238), 0.95)
+        else:
+            arc_bar(cv, k * 30.0, 24.0, 28.4, 0.65, (214, 216, 220), 0.85)
+    text3(cv, x, y - 18.5, "24", 1, (238, 240, 243), gap=2)
+    text3(cv, x, y + 20.5, "12", 2, (234, 236, 240))
+
+    # ---------- 4) 8 o'clock world-time subdial (weekday / LMH ring, globe, LAT./STD/DST)
+    x, y = PWT
+    cv.ring(x, y, 39.2, 40.2, (156, 128, 62), 0.95)
+    cv.ring(x, y, 30.6, 39.2, lambda dx, dy, d: mix((212, 36, 44), (148, 20, 28), (d - 30.6) / 8.6))
+    cv.ring(x, y, 29.8, 30.8, (70, 14, 18), 0.95)
+    cv.disc(x, y, 30.2, lambda dx, dy, d: mix((46, 50, 60), (14, 16, 22), clamp(d / 30.2, 0.0, 1.0)))
+    globe(cv, x - 6.0, y + 4.0, 22.0)
+    arc_text(cv, "SMTWTFS", -8.0, 34.9, 1, (240, 240, 240), FONT3, gap_px=2.8, ocx=x, ocy=y)
+    arc_text(cv, "LMH", -115.0, 34.9, 1, (240, 240, 240), FONT3, gap_px=4.0, ocx=x, ocy=y)
+    text5(cv, x, y - 20.0, "N", 1, (240, 242, 244))
+    text3(cv, x + 16.0, y - 10.5, "LAT.", 1, (226, 230, 234))
+    text3(cv, x - 18.0, y + 15.0, "PM", 1, (216, 220, 226))
+    text3(cv, x - 1.0, y + 24.0, "AT", 1, (216, 220, 226))
+    text3(cv, x + 13.0, y + 14.5, "STD", 1, (216, 220, 226))
+    text3(cv, x + 20.5, y + 5.5, "DST", 1, (216, 220, 226))
+
+    # ---------- 5) 6 o'clock world-time 12h subdial
+    x, y = P6
+    cv.ring(x, y, 39.2, 40.2, (156, 128, 62), 0.95)
+    cv.ring(x, y, 31.6, 39.2, lambda dx, dy, d: mix((212, 36, 44), (148, 20, 28), (d - 31.6) / 7.6))
+    cv.ring(x, y, 30.4, 31.6, (176, 154, 66), 0.95)
+    cv.disc(x, y, 30.4, lambda dx, dy, d: (
+        lambda base, red, t: mix(base, red, t))(
+        mix((58, 58, 70), (26, 26, 34), clamp((dy + 30.0) / 60.0, 0.0, 1.0)),
+        mix((64, 28, 32), (106, 44, 46), clamp(d / 30.0, 0.0, 1.0)),
+        clamp((dy + 4.0) / 22.0, 0.0, 1.0) * clamp(d / 24.0, 0.0, 1.0)))
+    for k in range(12):
+        if k in (0, 6):
+            continue
+        if k % 3 == 0:
+            arc_bar(cv, k * 30.0, 23.5, 28.8, 1.0, (232, 234, 238), 0.95)
+        else:
+            arc_bar(cv, k * 30.0, 24.5, 28.8, 0.65, (214, 216, 220), 0.85)
+    text3(cv, x, y - 20.0, "12", 2, (236, 238, 242))
+    text3(cv, x, y + 20.0, "6", 2, (236, 238, 242))
+
+    # P/A (world-time AM/PM) between the 8 and 6 o'clock subdials
+    text3(cv, 134.0, 228.0, "P", 2, (208, 211, 216))
+    text3(cv, 150.0, 228.0, "A", 2, (208, 211, 216))
+
+    # ---------- 6) hour markers: red frame + white lume bar
+    mrg_marker(cv, 0.0, 78.0, 121.8, off=7.6)
+    for h in range(1, 12):
+        if h in (3, 8):
+            continue
+        r0 = 78.0
+        if h == 6:
+            r0 = 104.0
+        elif h == 5:
+            r0 = 88.0
+        elif h == 9:
+            r0 = 111.0
+        elif h == 4:
+            r0 = 106.0
+        mrg_marker(cv, h * 30.0, r0, 121.8)
+
+    # ---------- 7a) 3 o'clock red-framed LCD (weekday / NYC / CHI) ----------
+    lx, ly = PLCD
+    for y in range(int(ly - 32), int(ly + 33)):
+        for x in range(int(lx - 20), int(lx + 21)):
+            dx = x + 0.5 - lx
+            dy = y + 0.5 - ly
+            so = rrect_wh_sdf(dx, dy, 18.5, 30.5, 5.0)
+            if so > 0.5:
+                continue
+            cvo = clamp(0.5 - so, 0.0, 1.0)
+            if so > -1.6:
+                cv.put(x, y, (40, 8, 12), cvo)
+                continue
+            s1 = rrect_wh_sdf(dx, dy, 17.0, 29.0, 4.2)
+            if s1 > -0.4:
+                c = mix((216, 40, 48), (140, 18, 26), clamp((dy + 30.0) / 60.0, 0.0, 1.0))
+                cv.put(x, y, c, cvo)
+                continue
+            si = rrect_wh_sdf(dx, dy, 13.4, 25.4, 2.6)
+            if si < 0.4:
+                c = mix((10, 15, 13), (24, 32, 27), clamp((dy + 26.0) / 52.0, 0.0, 1.0))
+                cv.put(x, y, c, cvo)
+    wd = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"][wday % 7] if valid else "---"
+    text5(cv, lx, ly - 16.0, wd, 1, (110, 138, 120), gap=1)
+    text3(cv, lx, ly, "NYC", 2, (230, 240, 232), gap=2, shadow=(6, 10, 8))
+    text3(cv, lx, ly + 15.0, "CHI", 2, (230, 240, 232), gap=2, shadow=(6, 10, 8))
+
+    # ---------- 7b) 4 o'clock diamond date window (black face, white day) ----------
+    dx0, dy0 = PDATE
+    for y in range(int(dy0 - 22), int(dy0 + 23)):
+        for x in range(int(dx0 - 22), int(dx0 + 23)):
+            dx = x + 0.5 - dx0
+            dy = y + 0.5 - dy0
+            a = abs(dx) + abs(dy)
+            if a > 20.5:
+                continue
+            cov = clamp(0.5 - (a - 20.0) * 0.70710678, 0.0, 1.0)
+            if a > 17.6:
+                c = mix((62, 66, 74), (26, 28, 32), clamp((a - 17.6) / 2.4, 0.0, 1.0))
+            else:
+                c = mix((22, 25, 29), (8, 9, 12), clamp(a / 17.6, 0.0, 1.0))
+            cv.put(x, y, c, cov)
+    if valid and 1 <= day <= 31:
+        dtxt = f"{day}" if day < 10 else f"{day:02d}"
+    else:
+        dtxt = "--"
+    text5(cv, dx0, dy0, dtxt, 2, (236, 238, 242), gap=1)
+
+    # ---------- 8) brand lettering
+    text5(cv, 232.0, 175.5, "MR-G", 2, (208, 34, 42), gap=2, shadow=(14, 12, 16))
+    text3(cv, 232.0, 190.5, "CASIO", 2, (230, 232, 236), gap=2, shadow=(10, 10, 14))
+
+    # ---------- 9) bezel: 4 Phillips screws, G-SHOCK / MR-G engravings
+    for k in range(4):
+        ang = 45.0 + k * 90.0
+        sx, sy = polar(ang, 155.0)
+        cv.disc(sx, sy, 10.0, (22, 24, 28))
+        cv.disc(sx, sy, 8.7, lambda dx, dy, d: mix((178, 183, 188), (74, 78, 84),
+                                                    clamp((dx * 0.5 + dy * 0.86) / 16.0 + 0.5, 0.0, 1.0)))
+        cv.disc(sx + 0.4, sy + 0.4, 7.4, lambda dx, dy, d: mix((162, 167, 172), (88, 92, 98),
+                                                               clamp((dx * 0.5 + dy * 0.86) / 14.0 + 0.5, 0.0, 1.0)))
+        a = math.radians(ang + 45.0)
+        ux, uy = math.cos(a), math.sin(a)
+        cv.capsule(sx - ux * 6.2, sy - uy * 6.2, sx + ux * 6.2, sy + uy * 6.2, 1.8, 1.8, (46, 48, 52))
+        cv.capsule(sx - ux * 6.0 + 0.6, sy - uy * 6.0 + 0.6, sx + ux * 6.0 + 0.6, sy + uy * 6.0 + 0.6, 0.6, 0.6,
+                   (132, 136, 142), 0.5)
+    arc_text(cv, "G-SHOCK", 0.0, 150.0, 3, (218, 222, 226), FONT5, gap_px=3, shadow=(26, 28, 32))
+    text5(cv, 180.0, 331.0, "MR-G", 3, (212, 216, 220), gap=7, shadow=(26, 28, 32))
+
+
 # ---------------- dynamic hands ----------------
 
 def hand(cv, ang, back, tip, w0, w1, col, lume=None, lw=1.2, lstart=0.0, lend=0.0):
@@ -616,6 +1033,24 @@ def draw_hands(cv, style, hh, mm, ss, valid):
         hand(cv, asec, 22.0, 132.0, 0.8, 0.8, lsec)
         cv.disc(CX, CY, 5.2, (200, 208, 212))
         cv.disc(CX, CY, 2.2, (120, 128, 132))
+    elif style == 4:
+        # MR-G: subdial hands first, then sword hands with red inlay
+        a24 = ((hh % 24) + mm / 60.0) / 24.0 * 360.0
+        sub_hand(cv, P24[0], P24[1], a24, 24.0, 5.0, 1.7, 0.6, (234, 236, 240))
+        wh = (hh - 13) % 24  # world time = NYC (UTC-5) from local UTC+8
+        awh = ((wh % 12) + (mm + ss / 60.0) / 60.0) * 30.0
+        awm = (mm + ss / 60.0) * 6.0
+        sub_hand(cv, PWT[0], PWT[1], awm, 24.5, 5.0, 1.1, 0.45, (234, 236, 240))
+        sub_hand(cv, PWT[0], PWT[1], awh, 15.5, 4.0, 1.6, 0.6, MRG_RED)
+        sub_hand(cv, P6[0], P6[1], awh, 25.5, 5.0, 1.7, 0.6, (234, 236, 240))
+        for (sx, sy) in (P24, PWT, P6):
+            cv.disc(sx, sy, 2.7, (198, 202, 206))
+            cv.disc(sx, sy, 1.2, (54, 58, 64))
+        hand(cv, ah, 14.0, 66.0, 5.4, 2.2, MRG_STEEL, MRG_RED, 1.7, 6.0, 56.0)
+        hand(cv, am, 17.0, 108.0, 4.2, 1.7, MRG_STEEL, MRG_RED, 1.3, 6.0, 98.0)
+        hand(cv, asec, 26.0, 110.0, 0.8, 0.8, MRG_RED)
+        cv.disc(CX, CY, 5.6, MRG_STEEL)
+        cv.disc(CX, CY, 2.6, MRG_RED)
     else:
         steel, lume2, lsec = (222, 228, 231), (204, 226, 244), (236, 240, 242)
         hand(cv, ah, 17.0, 78.0, 4.6, 4.6, steel, lume2, 2.0, 4.0, 66.0)
@@ -627,12 +1062,15 @@ def draw_hands(cv, style, hh, mm, ss, valid):
         cv.disc(CX, CY, 2.2, (84, 90, 96))
 
 
-BAKERS = [bake_emerald, bake_panda, bake_octagon, bake_oak]
+BAKERS = [bake_emerald, bake_panda, bake_octagon, bake_oak, bake_mrg]
 
 
-def render(style, hh=10, mm=9, ss=36, day=28, valid=True):
+def render(style, hh=10, mm=9, ss=36, day=28, valid=True, wday=0):
     cv = Canvas()
-    BAKERS[style](cv, day, valid)
+    if style == 4:
+        bake_mrg(cv, day, valid, wday)
+    else:
+        BAKERS[style](cv, day, valid)
     draw_hands(cv, style, hh, mm, ss, valid)
     return cv.im
 
@@ -640,26 +1078,31 @@ def render(style, hh=10, mm=9, ss=36, day=28, valid=True):
 def main():
     args = sys.argv[1:]
     hh, mm, ss = 10, 9, 36
+    wday = 0
     if "--hh" in args:
         hh = int(args[args.index("--hh") + 1])
     if "--mm" in args:
         mm = int(args[args.index("--mm") + 1])
     if "--ss" in args:
         ss = int(args[args.index("--ss") + 1])
+    if "--wday" in args:
+        wday = int(args[args.index("--wday") + 1])
     os.makedirs(OUT_DIR, exist_ok=True)
     imgs = []
     for i, name in enumerate(STYLES):
-        im = render(i, hh, mm, ss)
+        im = render(i, hh, mm, ss, wday=wday)
         p = os.path.join(OUT_DIR, f"clock_{name}.png")
         im.save(p)
         print("saved", p)
         imgs.append(im)
-    # 2x2 sheet with labels
+    # 3-col sheet with labels
     from PIL import ImageDraw
-    sheet = Image.new("RGB", (W * 2 + 12, H * 2 + 12), (10, 12, 16))
+    cols = 3
+    rows = (len(imgs) + cols - 1) // cols
+    sheet = Image.new("RGB", (W * cols + 12 * (cols - 1), H * rows + 12 * (rows - 1)), (10, 12, 16))
     for i, im in enumerate(imgs):
-        x = (i % 2) * (W + 12)
-        y = (i // 2) * (H + 12)
+        x = (i % cols) * (W + 12)
+        y = (i // cols) * (H + 12)
         sheet.paste(im, (x, y))
         d = ImageDraw.Draw(sheet)
         d.text((x + 8, y + 6), STYLES[i], fill=(230, 230, 230))
