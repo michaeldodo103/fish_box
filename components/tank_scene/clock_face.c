@@ -1291,7 +1291,7 @@ static void bake_oak(uint16_t *bg, int mday, bool valid)
 #define MRG_PWTY 192.0f
 #define MRG_P6X 183.0f
 #define MRG_P6Y 251.0f
-#define MRG_LCDX 280.0f
+#define MRG_LCDX 272.0f
 #define MRG_LCDY 180.0f
 #define MRG_DATE_X 252.0f
 #define MRG_DATE_Y 225.0f
@@ -1485,7 +1485,120 @@ static const sf_glyph_t *sf_find(char ch)
     return &k_sf_glyphs[SF_NGLYPHS - 3]; /* '-' fallback */
 }
 
-/* 矢量描边文字：cap 字高 px，r 笔画半宽 px；mode bit0 阴影 / bit1 高光 */
+/* 矢量描边文字：cap 字高 px，r 笔画半宽 px；mode bit0 阴影 / bit1 高光。
+ * 整段文字先收集线段，再按像素取全部线段的最小 SDF 做一次混合：消除逐段胶囊在笔画接头处
+ * 重复混色造成的鼓包/颗粒，笔画更平滑、边缘更干净。 */
+typedef struct {
+    float ax, ay, bx, by, r;
+    float minx, miny, maxx, maxy;
+} sf_seg_t;
+#define SF_MAX_SEGS 640
+static sf_seg_t k_sf_segs[SF_MAX_SEGS];
+
+static void sf_seg_add(int *n, float x0, float y0, float x1, float y1, float r)
+{
+    if (*n >= SF_MAX_SEGS) {
+        return;
+    }
+    sf_seg_t *s = &k_sf_segs[(*n)++];
+    s->ax = x0;
+    s->ay = y0;
+    s->bx = x1;
+    s->by = y1;
+    s->r = r;
+    s->minx = (x0 < x1 ? x0 : x1) - r;
+    s->maxx = (x0 > x1 ? x0 : x1) + r;
+    s->miny = (y0 < y1 ? y0 : y1) - r;
+    s->maxy = (y0 > y1 ? y0 : y1) + r;
+}
+
+static void sf_raster(uint16_t *buf, const sf_seg_t *segs, int n, uint16_t col, int a)
+{
+    if (n <= 0) {
+        return;
+    }
+    float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f, rmax = 0.0f;
+    for (int i = 0; i < n; i++) {
+        const sf_seg_t *s = &segs[i];
+        if (s->minx < x0) {
+            x0 = s->minx;
+        }
+        if (s->miny < y0) {
+            y0 = s->miny;
+        }
+        if (s->maxx > x1) {
+            x1 = s->maxx;
+        }
+        if (s->maxy > y1) {
+            y1 = s->maxy;
+        }
+        if (s->r > rmax) {
+            rmax = s->r;
+        }
+    }
+    int xi0 = (int)(x0 - 1.0f), xi1 = (int)(x1 + 1.0f) + 1;
+    int yi0 = (int)(y0 - 1.0f), yi1 = (int)(y1 + 1.0f) + 1;
+    if (xi0 < 0) {
+        xi0 = 0;
+    }
+    if (yi0 < 0) {
+        yi0 = 0;
+    }
+    if (xi1 > CF_W - 1) {
+        xi1 = CF_W - 1;
+    }
+    if (yi1 > CF_H - 1) {
+        yi1 = CF_H - 1;
+    }
+    for (int y = yi0; y <= yi1; y++) {
+        float py = (float)y + 0.5f;
+        uint16_t *row = &buf[(size_t)y * CF_W];
+        for (int x = xi0; x <= xi1; x++) {
+            float px = (float)x + 0.5f;
+            float sd = 1e9f;
+            for (int i = 0; i < n; i++) {
+                const sf_seg_t *s = &segs[i];
+                float ox = px < s->minx ? s->minx - px : (px > s->maxx ? px - s->maxx : 0.0f);
+                if (ox >= sd) {
+                    continue;
+                }
+                float oy = py < s->miny ? s->miny - py : (py > s->maxy ? py - s->maxy : 0.0f);
+                if (oy >= sd) {
+                    continue;
+                }
+                float ex = s->bx - s->ax, ey = s->by - s->ay;
+                float l2 = ex * ex + ey * ey;
+                float qx, qy;
+                if (l2 > 1e-9f) {
+                    float t = ((px - s->ax) * ex + (py - s->ay) * ey) * fast_rcp(l2);
+                    if (t < 0.0f) {
+                        t = 0.0f;
+                    } else if (t > 1.0f) {
+                        t = 1.0f;
+                    }
+                    qx = px - s->ax - ex * t;
+                    qy = py - s->ay - ey * t;
+                } else {
+                    qx = px - s->ax;
+                    qy = py - s->ay;
+                }
+                float d = fast_sqrt(qx * qx + qy * qy) - s->r;
+                if (d < sd) {
+                    sd = d;
+                }
+            }
+            if (sd < 0.5f) {
+                float cov = 0.5f - sd;
+                if (cov > 1.0f) {
+                    cov = 1.0f;
+                }
+                int al = (int)(cov * 256.0f + 0.5f);
+                bl_px(&row[x], col, (al * a) >> 8);
+            }
+        }
+    }
+}
+
 static void sf_text(uint16_t *buf, float cx, float cy, const char *s, float cap, float r, uint16_t col, float gap,
                     int mode, uint16_t shcol, uint16_t hicol)
 {
@@ -1503,14 +1616,16 @@ static void sf_text(uint16_t *buf, float cx, float cy, const char *s, float cap,
         float ox, oy;
         if ((mode & 1) && pass == 0) {
             pc = shcol;
-            ox = oy = 0.9f * (r > 0.7f ? r : 0.7f);
+            float sh = 0.72f * (r > 0.55f ? r : 0.55f);
+            ox = oy = sh;
         } else if ((mode & 2) && pass == ((mode & 1) ? 1 : 0)) {
             pc = hicol;
-            ox = oy = -0.55f;
+            ox = oy = -0.5f;
         } else {
             pc = col;
             ox = oy = 0.0f;
         }
+        int ns = 0;
         float x = cx - total * 0.5f;
         for (int i = 0; i < n; i++) {
             const sf_glyph_t *g = sf_find(s[i]);
@@ -1522,17 +1637,18 @@ static void sf_text(uint16_t *buf, float cx, float cy, const char *s, float cap,
                     float wx = x + pt->x * cap + ox;
                     float wy = cy + (0.5f - pt->y) * cap + oy;
                     if (k > 0) {
-                        capsule(buf, px0, py0, wx, wy, r, r, pc, 256);
+                        sf_seg_add(&ns, px0, py0, wx, wy, r);
                     }
                     px0 = wx;
                     py0 = wy;
                 }
                 if (pl->n == 1) {
-                    capsule(buf, px0, py0, px0, py0, r, r, pc, 256);
+                    sf_seg_add(&ns, px0, py0, px0, py0, r);
                 }
             }
             x += g->w * cap + gap;
         }
+        sf_raster(buf, k_sf_segs, ns, pc, 256);
     }
 }
 
@@ -1560,14 +1676,16 @@ static void sf_arc(uint16_t *buf, const char *s, float ang_c, float rr, float ca
         float ox, oy;
         if ((mode & 1) && pass == 0) {
             pc = shcol;
-            ox = oy = 0.9f;
+            float sh = 0.72f * (r > 0.55f ? r : 0.55f);
+            ox = oy = sh;
         } else if ((mode & 2) && pass == ((mode & 1) ? 1 : 0)) {
             pc = hicol;
-            ox = oy = -0.55f;
+            ox = oy = -0.5f;
         } else {
             pc = col;
             ox = oy = 0.0f;
         }
+        int ns = 0;
         float acc = 0.0f;
         for (int i = 0; i < n; i++) {
             const sf_glyph_t *g = sf_find(s[i]);
@@ -1597,17 +1715,18 @@ static void sf_arc(uint16_t *buf, const char *s, float ang_c, float rr, float ca
                     float wx = px + ux * lu + vx * lv + ox;
                     float wy = py + uy * lu + vy * lv + oy;
                     if (k > 0) {
-                        capsule(buf, qx0, qy0, wx, wy, r, r, pc, 256);
+                        sf_seg_add(&ns, qx0, qy0, wx, wy, r);
                     }
                     qx0 = wx;
                     qy0 = wy;
                 }
                 if (pl->n == 1) {
-                    capsule(buf, qx0, qy0, qx0, qy0, r, r, pc, 256);
+                    sf_seg_add(&ns, qx0, qy0, qx0, qy0, r);
                 }
             }
             acc += ws[i] + gap;
         }
+        sf_raster(buf, k_sf_segs, ns, pc, 256);
     }
 }
 
@@ -1904,6 +2023,15 @@ static void mrg_tick(uint16_t *buf, float cx, float cy, float ang, float r0, flo
     capsule(buf, p0.x, p0.y, p1.x, p1.y, hw, hw, col, a);
 }
 
+static inline float mrg_rr_sd(float u, float v, float r0, float r1, float hw, float cr)
+{
+    float qx = fabsf(u) - (hw - cr);
+    float qy = fmaxf(r0 + cr - v, v - (r1 - cr));
+    return fminf(fmaxf(qx, qy), 0.0f) + fast_sqrt((qx > 0.0f ? qx * qx : 0.0f) + (qy > 0.0f ? qy * qy : 0.0f)) -
+           cr;
+}
+
+/* 悬浮感立体时标：右下投影 + 金属红斜切边框（左上亮边 / 右下暗边）+ 凸起夜光芯（亮面/暗面/高光） */
 static void mrg_marker(uint16_t *buf, float ang, float r0, float r1, float off)
 {
     float a = ang * (CF_PI / 180.0f);
@@ -1912,8 +2040,8 @@ static void mrg_marker(uint16_t *buf, float ang, float r0, float r1, float off)
     int nside = off > 0.0f ? 2 : 1;
     for (int si = 0; si < nside; si++) {
         float sgn = off > 0.0f ? (si == 0 ? -1.0f : 1.0f) : 0.0f;
-        pt_t p0 = polar(ang, r0 - 2.0f), p1 = polar(ang, r1 + 2.0f);
-        float mg = 8.0f + off;
+        pt_t p0 = polar(ang, r0 - 3.0f), p1 = polar(ang, r1 + 3.0f);
+        float mg = 11.0f + off;
         int x0 = (int)((p0.x < p1.x ? p0.x : p1.x) - mg), x1 = (int)((p0.x > p1.x ? p0.x : p1.x) + mg) + 1;
         int y0 = (int)((p0.y < p1.y ? p0.y : p1.y) - mg), y1 = (int)((p0.y > p1.y ? p0.y : p1.y) + mg) + 1;
         for (int y = y0; y <= y1; y++) {
@@ -1928,44 +2056,72 @@ static void mrg_marker(uint16_t *buf, float ang, float r0, float r1, float off)
                 }
                 float px = (float)x + 0.5f - CF_CX;
                 float v = px * rax + py * ray;
-                if (v < r0 - 1.5f || v > r1 + 1.5f) {
-                    continue;
-                }
                 float u = px * tax + py * tay - off * sgn;
-                if (fabsf(u) > 7.5f) {
+                /* 投影：屏幕右下偏移 (1.6, 2.0)，柔化 1px */
+                float su = u - (1.6f * tax + 2.0f * tay);
+                float sv = v - (1.6f * rax + 2.0f * ray);
+                if (sv >= r0 - 2.0f && sv <= r1 + 3.0f && fabsf(su) < 10.0f) {
+                    float tv_s = clampf((sv - r0) / (r1 - r0), 0.0f, 1.0f);
+                    float hw_s = 5.25f + 0.50f * tv_s;
+                    float sds = mrg_rr_sd(su, sv, r0, r1, hw_s, 2.3f) - 1.0f;
+                    if (sds < 0.5f) {
+                        float sc = clampf(0.5f - sds, 0.0f, 1.0f);
+                        bl_px(&row[x], rgb565(4, 5, 9), (int)(sc * 0.46f * 256.0f + 0.5f));
+                    }
+                }
+                if (v < r0 - 1.5f || v > r1 + 1.5f || fabsf(u) > 8.0f) {
                     continue;
                 }
                 float tv = clampf((v - r0) / (r1 - r0), 0.0f, 1.0f);
                 float hw = 5.25f + 0.50f * tv;
-                float cr = 1.9f;
-                float qx = fabsf(u) - (hw - cr);
-                float qy = fmaxf(r0 + cr - v, v - (r1 - cr));
-                float sd = fminf(fmaxf(qx, qy), 0.0f) + fast_sqrt((qx > 0.0f ? qx * qx : 0.0f) +
-                                                                 (qy > 0.0f ? qy * qy : 0.0f)) - cr;
+                float sd = mrg_rr_sd(u, v, r0, r1, hw, 2.3f);
                 if (sd > 0.5f) {
                     continue;
                 }
                 float cov = clampf(0.5f - sd, 0.0f, 1.0f);
-                float lhw = hw - 2.15f;
-                float lr0 = r0 + 2.25f, lr1 = r1 - 2.25f;
-                float lqx = fabsf(u) - (lhw - 1.0f);
-                float lqy = fmaxf(lr0 + 1.0f - v, v - (lr1 - 1.0f));
-                float lsd = fminf(fmaxf(lqx, lqy), 0.0f) + fast_sqrt((lqx > 0.0f ? lqx * lqx : 0.0f) +
-                                                                    (lqy > 0.0f ? lqy * lqy : 0.0f)) - 1.0f;
+                float lhw = hw - 2.35f;
+                float lr0 = r0 + 2.55f, lr1 = r1 - 2.55f;
+                float lsd = mrg_rr_sd(u, v, lr0, lr1, lhw, 1.25f);
+                float depth = -sd;
                 uint16_t c;
-                if (lsd < 0.35f) {
-                    float side = clampf(0.5f - u * 0.085f - (tv - 0.5f) * 0.45f, 0.0f, 1.0f);
-                    c = mixf(rgb565(214, 218, 214), rgb565(247, 249, 246), side);
-                    if (lsd > -0.65f) {
-                        c = mixf(c, rgb565(176, 182, 184), 0.55f);
+                if (lsd < 0.5f) {
+                    if (lsd > -0.55f) {
+                        c = rgb565(58, 12, 16); /* 夜光槽暗缝 */
+                    } else if (lsd > -1.15f) {
+                        c = rgb565(116, 132, 126); /* 夜光侧壁（背光） */
+                    } else {
+                        float top = clampf(0.5f - u * 0.11f - (tv - 0.5f) * 0.95f, 0.0f, 1.0f);
+                        c = mixf(rgb565(214, 220, 214), rgb565(250, 252, 247), top);
+                        if (lsd > -1.55f) {
+                            c = mixf(c, rgb565(176, 184, 180), 0.45f);
+                        }
+                        float sw = lhw * 0.85f;
+                        if (sw < 0.9f) {
+                            sw = 0.9f;
+                        }
+                        float spec = clampf(1.0f - fabsf(u + lhw * 0.38f) / sw, 0.0f, 1.0f) *
+                                     clampf(1.0f - fabsf(tv - 0.34f) / 0.30f, 0.0f, 1.0f);
+                        c = add565(c, (int)(10.0f * spec), (int)(10.0f * spec), (int)(10.0f * spec));
                     }
                 } else {
-                    float lt = clampf(0.5f - u * 0.075f - (tv - 0.5f) * 0.35f, 0.0f, 1.0f);
-                    c = mixf(rgb565(126, 14, 22), rgb565(222, 50, 52), 0.22f + 0.80f * lt);
-                    if (sd < -0.55f && sd > -1.30f) {
-                        c = mixf(c, rgb565(250, 104, 88), 0.45f * (u <= 0.0f ? 1.0f : 0.22f));
-                    } else if (sd < -2.4f) {
-                        c = mulf(c, 0.82f);
+                    float lt = clampf(0.5f - u * 0.085f - (tv - 0.5f) * 0.62f, 0.0f, 1.0f);
+                    c = mixf(rgb565(116, 12, 20), rgb565(222, 48, 50), 0.20f + 0.85f * lt);
+                    if (depth < 1.9f) {
+                        float b = 1.0f - depth / 1.9f;
+                        float lit = clampf(0.5f - u * 0.10f - (tv - 0.5f) * 0.72f, 0.0f, 1.0f);
+                        if (lit > 0.52f) {
+                            c = mixf(c, rgb565(255, 152, 128), (lit - 0.30f) * b * 0.85f);
+                        } else {
+                            c = mixf(c, rgb565(62, 5, 9), (0.52f - lit) * b * 0.95f);
+                        }
+                    } else if (lsd < 1.35f) {
+                        float lip = clampf(1.0f - (lsd - 0.5f) / 0.85f, 0.0f, 1.0f);
+                        float lit = clampf(0.5f - u * 0.12f - (tv - 0.5f) * 0.9f, 0.0f, 1.0f);
+                        if (lit > 0.5f) {
+                            c = mixf(c, rgb565(252, 132, 108), lip * 0.55f);
+                        } else {
+                            c = mixf(c, rgb565(50, 4, 8), lip * 0.70f);
+                        }
                     }
                 }
                 int al = cov >= 1.0f ? 256 : (int)(cov * 256.0f + 0.5f);
@@ -2093,7 +2249,7 @@ static void bake_mrg(uint16_t *bg, int year, int mon, int mday, bool valid)
                     {"OFF", -137.0f, 117.4f, 3.6f}, {"ON", -158.0f, 117.4f, 3.6f}, {"NO", 161.0f, 117.4f, 3.6f},
                     {"YES", 138.0f, 117.4f, 3.6f}};
         for (unsigned i = 0; i < sizeof(labs) / sizeof(labs[0]); i++) {
-            sf_arc(bg, labs[i].s, labs[i].a, labs[i].r, labs[i].cap, 0.50f, rgb565(194, 198, 208), 1.3f, false,
+            sf_arc(bg, labs[i].s, labs[i].a, labs[i].r, labs[i].cap + 0.2f, 0.60f, rgb565(200, 204, 214), 1.3f, false,
                    CF_CX, CF_CY, 0, 0, 0);
         }
     }
@@ -2136,8 +2292,8 @@ static void bake_mrg(uint16_t *bg, int year, int mon, int mday, bool valid)
                 mrg_tick(bg, x, y, a, 25.0f, 27.2f, 0.42f, rgb565(176, 182, 194), 184);
             }
         }
-        sf_text(bg, x, y - 17.8f, "24", 5.0f, 0.70f, rgb565(236, 239, 244), 0.9f, 0, 0, 0);
-        sf_text(bg, x, y + 18.2f, "12", 5.2f, 0.72f, rgb565(234, 237, 242), 0.9f, 0, 0, 0);
+        sf_text(bg, x, y - 17.8f, "24", 5.2f, 0.92f, rgb565(238, 241, 246), 0.9f, 0, 0, 0);
+        sf_text(bg, x, y + 18.2f, "12", 5.4f, 0.94f, rgb565(238, 241, 246), 0.9f, 0, 0, 0);
     }
 
     /* ---- 4) 8 点世界时间小盘（星期/LMH 红环 + 经纬网地球） ---- */
@@ -2166,14 +2322,14 @@ static void bake_mrg(uint16_t *bg, int year, int mon, int mday, bool valid)
             }
         }
         mrg_globe(bg, x - 5.0f, y + 3.2f, 17.8f);
-        sf_arc(bg, "SMTWTFS", -33.5f, 31.4f, 4.15f, 0.80f, rgb565(242, 243, 242), 2.40f, false, x, y, 0, 0, 0);
-        sf_arc(bg, "LMH", -138.0f, 31.4f, 4.15f, 0.80f, rgb565(242, 243, 242), 3.4f, true, x, y, 0, 0, 0);
-        sf_text(bg, x, y - 21.0f, "N", 4.4f, 0.66f, rgb565(238, 240, 244), 1.5f, 0, 0, 0);
-        sf_text(bg, x + 14.2f, y - 8.2f, "LAT.", 3.4f, 0.50f, rgb565(224, 228, 234), 0.7f, 0, 0, 0);
-        sf_text(bg, x - 16.6f, y + 12.4f, "PM", 3.4f, 0.50f, rgb565(214, 218, 226), 0.7f, 0, 0, 0);
-        sf_text(bg, x - 2.2f, y + 21.6f, "AT", 3.4f, 0.50f, rgb565(214, 218, 226), 0.7f, 0, 0, 0);
-        sf_text(bg, x + 9.4f, y + 13.6f, "STD", 3.0f, 0.46f, rgb565(208, 212, 222), 0.6f, 0, 0, 0);
-        sf_text(bg, x + 16.0f, y + 4.6f, "DST", 3.0f, 0.46f, rgb565(208, 212, 222), 0.6f, 0, 0, 0);
+        sf_arc(bg, "SMTWTFS", -33.5f, 31.4f, 4.30f, 0.92f, rgb565(244, 245, 244), 2.30f, false, x, y, 0, 0, 0);
+        sf_arc(bg, "LMH", -138.0f, 31.4f, 4.30f, 0.92f, rgb565(244, 245, 244), 3.2f, true, x, y, 0, 0, 0);
+        sf_text(bg, x, y - 21.0f, "N", 4.6f, 0.82f, rgb565(240, 242, 246), 1.5f, 0, 0, 0);
+        sf_text(bg, x + 14.2f, y - 8.2f, "LAT.", 3.6f, 0.64f, rgb565(228, 232, 238), 0.7f, 0, 0, 0);
+        sf_text(bg, x - 16.6f, y + 12.4f, "PM", 3.6f, 0.64f, rgb565(220, 224, 232), 0.7f, 0, 0, 0);
+        sf_text(bg, x - 2.2f, y + 21.6f, "AT", 3.6f, 0.64f, rgb565(220, 224, 232), 0.7f, 0, 0, 0);
+        sf_text(bg, x + 9.4f, y + 13.6f, "STD", 3.2f, 0.60f, rgb565(214, 218, 228), 0.6f, 0, 0, 0);
+        sf_text(bg, x + 16.0f, y + 4.6f, "DST", 3.2f, 0.60f, rgb565(214, 218, 228), 0.6f, 0, 0, 0);
     }
 
     /* ---- 5) 6 点世界时间 12h 小盘 ---- */
@@ -2215,20 +2371,23 @@ static void bake_mrg(uint16_t *bg, int year, int mon, int mday, bool valid)
                 mrg_tick(bg, x, y, a, 24.2f, 26.8f, 0.30f, rgb565(176, 166, 176), 141);
             }
         }
-        sf_text(bg, x, y - 18.6f, "12", 5.4f, 0.74f, rgb565(236, 239, 244), 0.9f, 0, 0, 0);
-        sf_text(bg, x, y + 18.8f, "6", 5.6f, 0.78f, rgb565(236, 239, 244), 1.5f, 0, 0, 0);
+        sf_text(bg, x, y - 18.6f, "12", 5.6f, 0.96f, rgb565(238, 241, 246), 0.9f, 0, 0, 0);
+        sf_text(bg, x, y + 18.8f, "6", 5.8f, 1.00f, rgb565(238, 241, 246), 1.5f, 0, 0, 0);
     }
-    sf_text(bg, 134.5f, 229.5f, "P", 5.4f, 0.76f, rgb565(206, 209, 216), 1.5f, 1, rgb565(10, 12, 18), 0);
-    sf_text(bg, 148.5f, 229.5f, "A", 5.4f, 0.76f, rgb565(206, 209, 216), 1.5f, 1, rgb565(10, 12, 18), 0);
+    sf_text(bg, 134.5f, 229.5f, "P", 5.6f, 0.95f, rgb565(212, 215, 222), 1.5f, 1, rgb565(10, 12, 18), 0);
+    sf_text(bg, 148.5f, 229.5f, "A", 5.6f, 0.95f, rgb565(212, 215, 222), 1.5f, 1, rgb565(10, 12, 18), 0);
 
     /* ---- 6) 红框夜光时标 ---- */
     mrg_marker(bg, 0.0f, 94.0f, 120.0f, 6.5f);
     for (int h = 1; h < 12; h++) {
-        if (h == 3 || h == 8) {
-            continue;
-        }
         float r0 = 82.0f, r1 = 120.0f;
-        if (h == 6) {
+        if (h == 3) {
+            r0 = 110.0f;
+            r1 = 121.0f;
+        } else if (h == 8) {
+            r0 = 108.5f;
+            r1 = 121.0f;
+        } else if (h == 6) {
             r0 = 111.0f;
         } else if (h == 5 || h == 7) {
             r0 = 88.0f;
@@ -2260,7 +2419,7 @@ static void bake_mrg(uint16_t *bg, int year, int mon, int mday, bool valid)
                     ax8 = -ax8;
                 }
                 float dx = (float)x + 0.5f - lx;
-                int so = rrect_wh_s8(ax8, ay8, 144, 216, 37); /* 18.0 x 27.0 cr 4.6 */
+                int so = rrect_wh_s8(ax8, ay8, 128, 208, 37); /* 16.0 x 26.0 cr 4.6 */
                 if (so > 4) {
                     continue;
                 }
@@ -2276,7 +2435,7 @@ static void bake_mrg(uint16_t *bg, int year, int mon, int mday, bool valid)
                     float t = clampf(0.5f - (dx * 0.5f + dy * 0.86f) / 30.0f, 0.0f, 1.0f);
                     c = mixf(rgb565(54, 12, 16), rgb565(18, 4, 8), t);
                 } else {
-                    int sr = rrect_wh_s8(ax8, ay8, 132, 204, 30); /* 16.5 x 25.5 cr 3.8 */
+                    int sr = rrect_wh_s8(ax8, ay8, 116, 196, 30); /* 14.5 x 24.5 cr 3.8 */
                     if (sr > -3) {
                         float lt = clampf(0.5f - (dx * 0.5f + dy * 0.86f) / 30.0f, 0.0f, 1.0f);
                         c = mixf(rgb565(118, 14, 22), rgb565(226, 66, 60), lt);
@@ -2286,12 +2445,12 @@ static void bake_mrg(uint16_t *bg, int year, int mon, int mday, bool valid)
                             c = mulf(c, 0.70f);
                         }
                     } else {
-                        int sl = rrect_wh_s8(ax8, ay8, 94, 166, 21); /* 11.7 x 20.7 cr 2.6 */
+                        int sl = rrect_wh_s8(ax8, ay8, 78, 158, 21); /* 9.7 x 19.7 cr 2.6 */
                         if (sl > -7) {
                             float t = clampf(0.5f - (dx * 0.5f + dy * 0.86f) / 26.0f, 0.0f, 1.0f);
                             c = mixf(rgb565(176, 172, 166), rgb565(224, 220, 212), t);
                         } else {
-                            int sw = rrect_wh_s8(ax8, ay8, 86, 158, 17); /* 10.7 x 19.7 cr 2.1 */
+                            int sw = rrect_wh_s8(ax8, ay8, 70, 150, 17); /* 8.7 x 18.7 cr 2.1 */
                             if (sw < 3) {
                                 float t = clampf((dy + 22.0f) / 44.0f, 0.0f, 1.0f);
                                 c = mixf(rgb565(8, 11, 9), rgb565(22, 28, 24), t);
@@ -2304,8 +2463,8 @@ static void bake_mrg(uint16_t *bg, int year, int mon, int mday, bool valid)
                 bl_px(&row[x], c, cvo);
             }
         }
-        capsule(bg, lx - 8.2f, ly - 11.2f, lx + 8.2f, ly - 11.2f, 0.34f, 0.34f, rgb565(142, 154, 146), 205);
-        capsule(bg, lx - 8.2f, ly + 1.6f, lx + 8.2f, ly + 1.6f, 0.34f, 0.34f, rgb565(142, 154, 146), 205);
+        capsule(bg, lx - 6.6f, ly - 10.7f, lx + 6.6f, ly - 10.7f, 0.38f, 0.38f, rgb565(142, 154, 146), 205);
+        capsule(bg, lx - 6.6f, ly + 2.0f, lx + 6.6f, ly + 2.0f, 0.38f, 0.38f, rgb565(142, 154, 146), 205);
         static const char *const k_wd[7] = {"MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"};
         const char *wd = "---";
         if (valid && mday >= 1 && mday <= 31) {
@@ -2315,9 +2474,9 @@ static void bake_mrg(uint16_t *bg, int year, int mon, int mday, bool valid)
             int w = (yy + yy / 4 - yy / 100 + yy / 400 + t[mm - 1] + mday) % 7; /* 0=Sun */
             wd = k_wd[(w + 6) % 7];
         }
-        sf_text(bg, lx, ly - 16.8f, wd, 3.7f, 0.52f, rgb565(152, 178, 162), 0.9f, 0, 0, 0);
-        sf_text(bg, lx, ly - 5.2f, "NYC", 6.0f, 0.82f, rgb565(232, 242, 236), 1.25f, 1, rgb565(2, 4, 3), 0);
-        sf_text(bg, lx, ly + 8.6f, "CHI", 6.0f, 0.82f, rgb565(232, 242, 236), 1.25f, 1, rgb565(2, 4, 3), 0);
+        sf_text(bg, lx, ly - 15.6f, wd, 4.2f, 0.52f, rgb565(164, 190, 174), 1.0f, 0, 0, 0);
+        sf_text(bg, lx, ly - 4.2f, "NYC", 6.2f, 0.86f, rgb565(234, 244, 238), 1.9f, 1, rgb565(2, 4, 3), 0);
+        sf_text(bg, lx, ly + 9.0f, "CHI", 6.2f, 0.86f, rgb565(234, 244, 238), 1.9f, 1, rgb565(2, 4, 3), 0);
     }
 
     /* ---- 7b) 4 点位菱形日期窗（斜边金属框 + 黑玻璃高光 + 平滑大字） ---- */
@@ -2376,16 +2535,16 @@ static void bake_mrg(uint16_t *bg, int year, int mon, int mday, bool valid)
             dt[2] = '\0';
         }
         if (dt[1] == '\0') {
-            sf_text(bg, dx0, dy0, dt, 16.5f, 1.55f, rgb565(240, 242, 245), 1.5f, 1, rgb565(8, 10, 14), 0);
+            sf_text(bg, dx0, dy0, dt, 17.0f, 1.95f, rgb565(242, 244, 247), 1.5f, 1, rgb565(8, 10, 14), 0);
         } else {
-            sf_text(bg, dx0, dy0, dt, 11.0f, 1.05f, rgb565(240, 242, 245), 0.45f, 1, rgb565(8, 10, 14), 0);
+            sf_text(bg, dx0, dy0, dt, 11.4f, 1.25f, rgb565(242, 244, 247), 1.0f, 1, rgb565(8, 10, 14), 0);
         }
     }
 
     /* ---- 8) 中央红字 MR-G / CASIO ---- */
-    sf_text(bg, 231.0f, 172.5f, "MR-G", 10.8f, 1.42f, rgb565(212, 36, 44), 1.5f, 3, rgb565(60, 8, 12),
-            rgb565(250, 104, 90));
-    sf_text(bg, 231.0f, 187.5f, "CASIO", 6.0f, 0.96f, rgb565(232, 235, 238), 1.9f, 1, rgb565(10, 10, 16), 0);
+    sf_text(bg, 231.0f, 172.5f, "MR-G", 11.0f, 1.55f, rgb565(214, 38, 46), 2.0f, 3, rgb565(58, 8, 12),
+            rgb565(252, 112, 96));
+    sf_text(bg, 231.0f, 187.5f, "CASIO", 6.4f, 0.86f, rgb565(234, 237, 240), 1.6f, 1, rgb565(10, 10, 16), 0);
 
     /* ---- 9) 表圈：4 颗十字螺丝 + G-SHOCK / MR-G 刻字 ---- */
     {
@@ -2395,10 +2554,10 @@ static void bake_mrg(uint16_t *bg, int year, int mon, int mday, bool valid)
             mrg_screw(bg, sc.x, sc.y, sa[k]);
         }
     }
-    sf_arc(bg, "G-SHOCK", 0.0f, 144.0f, 12.4f, 1.32f, rgb565(184, 188, 194), 3.6f, false, CF_CX, CF_CY, 3,
-           rgb565(26, 28, 32), rgb565(232, 235, 238));
-    sf_arc(bg, "MR-G", 180.0f, 145.0f, 12.4f, 1.32f, rgb565(184, 188, 194), 6.0f, true, CF_CX, CF_CY, 3,
-           rgb565(26, 28, 32), rgb565(232, 235, 238));
+    sf_arc(bg, "G-SHOCK", 0.0f, 144.0f, 12.8f, 1.45f, rgb565(180, 184, 190), 4.1f, false, CF_CX, CF_CY, 3,
+           rgb565(24, 26, 30), rgb565(220, 224, 228));
+    sf_arc(bg, "MR-G", 180.0f, 145.0f, 12.8f, 1.45f, rgb565(180, 184, 190), 7.0f, true, CF_CX, CF_CY, 3,
+           rgb565(24, 26, 30), rgb565(220, 224, 228));
 
     /* ---- 10) 晶体反光（很轻的斜向光带） ---- */
     for (int y = 0; y < CF_H; y++) {

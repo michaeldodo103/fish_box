@@ -710,7 +710,7 @@ MRG_BEV = 133.5      # polished conical bevel ends / brushed bezel starts
 P24 = (180.0, 124.0)
 PWT = (110.0, 192.0)
 P6 = (183.0, 251.0)
-PLCD = (280.0, 180.0)
+PLCD = (272.0, 180.0)
 PDATE = (252.0, 225.0)
 
 MRG_STEEL = (208, 213, 219)
@@ -778,12 +778,62 @@ def _sf_glyphs(s):
     return out
 
 
-def _sf_caps(cv, pts, r, col, a=1.0):
+def _sf_add(segs, pts, r):
     if len(pts) == 1:
-        cv.capsule(pts[0][0], pts[0][1], pts[0][0], pts[0][1], r, r, col, a)
+        segs.append((pts[0][0], pts[0][1], pts[0][0], pts[0][1], r))
         return
     for i in range(len(pts) - 1):
-        cv.capsule(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1], r, r, col, a)
+        segs.append((pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1], r))
+
+
+def _sf_raster(cv, segs, col, a=1.0):
+    """Rasterize a whole stroke run with one blend per pixel (min SDF over all segments)."""
+    if not segs:
+        return
+    x0 = y0 = 1e9
+    x1 = y1 = -1e9
+    for (ax, ay, bx, by, r) in segs:
+        if ax < x0: x0 = ax
+        if bx < x0: x0 = bx
+        if ay < y0: y0 = ay
+        if by < y0: y0 = by
+        if ax > x1: x1 = ax
+        if bx > x1: x1 = bx
+        if ay > y1: y1 = ay
+        if by > y1: y1 = by
+    rmax = max(s[4] for s in segs)
+    xi0 = max(0, int(math.floor(x0 - rmax - 1.0)))
+    xi1 = min(W - 1, int(math.ceil(x1 + rmax + 1.0)))
+    yi0 = max(0, int(math.floor(y0 - rmax - 1.0)))
+    yi1 = min(H - 1, int(math.ceil(y1 + rmax + 1.0)))
+    for y in range(yi0, yi1 + 1):
+        py = y + 0.5
+        for x in range(xi0, xi1 + 1):
+            px = x + 0.5
+            sd = 1e9
+            for (ax, ay, bx, by, r) in segs:
+                ex = bx - ax
+                ey = by - ay
+                l2 = ex * ex + ey * ey
+                if l2 > 1e-9:
+                    t = ((px - ax) * ex + (py - ay) * ey) / l2
+                    if t < 0.0:
+                        t = 0.0
+                    elif t > 1.0:
+                        t = 1.0
+                    qx = px - ax - ex * t
+                    qy = py - ay - ey * t
+                else:
+                    qx = px - ax
+                    qy = py - ay
+                d = math.hypot(qx, qy) - r
+                if d < sd:
+                    sd = d
+            if sd < 0.5:
+                cov = 0.5 - sd
+                if cov > 1.0:
+                    cov = 1.0
+                cv.put(x, y, col, a * cov)
 
 
 def sf_text(cv, cx, cy, s, cap, r, col, gap=1.5, shadow=None, hi=None):
@@ -793,18 +843,21 @@ def sf_text(cv, cx, cy, s, cap, r, col, gap=1.5, shadow=None, hi=None):
     total = sum(g[0] for g in gs) * sc + gap * (len(s) - 1)
     passes = []
     if shadow is not None:
-        passes.append((shadow, 0.9 * max(0.7, r), 0.9 * max(0.7, r)))
+        sh = 0.72 * max(0.55, r)
+        passes.append((shadow, sh, sh))
     if hi is not None:
-        passes.append((hi, -0.55, -0.55))
+        passes.append((hi, -0.5, -0.5))
     passes.append((col, 0.0, 0.0))
     for pcol, ox, oy in passes:
+        segs = []
         x = cx - total / 2.0
         for g in gs:
             w, polys = g
             for poly in polys:
                 pts = [(x + px * sc + ox, cy + (3.5 - py) * sc + oy) for (px, py) in poly]
-                _sf_caps(cv, pts, r, pcol)
+                _sf_add(segs, pts, r)
             x += w * sc + gap
+        _sf_raster(cv, segs, pcol)
 
 
 def sf_arc(cv, s, ang_c, rr, cap, r, col, gap=2.0, bottom=False, ocx=CX, ocy=CY, shadow=None, hi=None):
@@ -816,11 +869,13 @@ def sf_arc(cv, s, ang_c, rr, cap, r, col, gap=2.0, bottom=False, ocx=CX, ocy=CY,
     ang = math.radians(ang_c)
     passes = []
     if shadow is not None:
-        passes.append((shadow, 0.9, 0.9))
+        sh = 0.72 * max(0.55, r)
+        passes.append((shadow, sh, sh))
     if hi is not None:
-        passes.append((hi, -0.55, -0.55))
+        passes.append((hi, -0.5, -0.5))
     passes.append((col, 0.0, 0.0))
     for pcol, ox, oy in passes:
+        segs = []
         acc = 0.0
         for g, w in zip(gs, ws):
             wu, polys = g
@@ -843,8 +898,9 @@ def sf_arc(cv, s, ang_c, rr, cap, r, col, gap=2.0, bottom=False, ocx=CX, ocy=CY,
                     lu = (gx - wu / 2.0) * sc
                     lv = (gy - 3.5) * sc
                     pts.append((px + ux * lu + vx * lv + ox, py + uy * lu + vy * lv + oy))
-                _sf_caps(cv, pts, r, pcol)
+                _sf_add(segs, pts, r)
             acc += w + gap
+        _sf_raster(cv, segs, pcol)
 
 
 def oct_sdf(dx, dy, A):
@@ -1013,54 +1069,82 @@ def globe(cv, cx, cy, R):
             cv.put(x, y, c, cov)
 
 
+def _rr_sd(u, v, r0, r1, hw, cr):
+    qx = abs(u) - (hw - cr)
+    qy = max(r0 + cr - v, v - (r1 - cr))
+    return min(max(qx, qy), 0.0) + math.hypot(max(qx, 0.0), max(qy, 0.0)) - cr
+
+
 def mrg_marker(cv, ang, r0, r1, off=0.0):
+    """Raised red metal frame with white lume inlay: drop shadow, beveled frame, convex lume."""
     a = math.radians(ang)
     rax, ray = math.sin(a), -math.cos(a)
     tax, tay = math.cos(a), math.sin(a)
     for sgn in ((-1.0, 1.0) if off > 0 else (0.0,)):
-        p0x, p0y = polar(ang, r0 - 2.0)
-        p1x, p1y = polar(ang, r1 + 2.0)
-        x0 = int(min(p0x, p1x) - 8.0 - off)
-        x1 = int(max(p0x, p1x) + 8.0 + off)
-        y0 = int(min(p0y, p1y) - 8.0 - off)
-        y1 = int(max(p0y, p1y) + 8.0 + off)
+        p0x, p0y = polar(ang, r0 - 3.0)
+        p1x, p1y = polar(ang, r1 + 3.0)
+        x0 = int(min(p0x, p1x) - 11.0 - off)
+        x1 = int(max(p0x, p1x) + 11.0 + off)
+        y0 = int(min(p0y, p1y) - 11.0 - off)
+        y1 = int(max(p0y, p1y) + 11.0 + off)
         for y in range(y0, y1 + 1):
             for x in range(x0, x1 + 1):
                 px = x + 0.5 - CX
                 py = y + 0.5 - CY
                 v = px * rax + py * ray
-                if v < r0 - 1.5 or v > r1 + 1.5:
-                    continue
                 u = px * tax + py * tay - off * sgn
-                if abs(u) > 7.5:
+                # soft drop shadow offset down-right (screen +1.6, +2.0)
+                su = u - (1.6 * tax + 2.0 * tay)
+                sv = v - (1.6 * rax + 2.0 * ray)
+                if r0 - 2.0 <= sv <= r1 + 3.0 and abs(su) < 10.0:
+                    tv_s = clamp((sv - r0) / (r1 - r0), 0.0, 1.0)
+                    hw_s = 5.25 + 0.50 * tv_s
+                    sds = _rr_sd(su, sv, r0, r1, hw_s, 2.3) - 1.0
+                    if sds < 0.5:
+                        sc = 0.5 - sds
+                        cv.put(x, y, (4, 5, 9), (1.0 if sc > 1.0 else sc) * 0.46)
+                if v < r0 - 1.5 or v > r1 + 1.5 or abs(u) > 8.0:
                     continue
                 tv = clamp((v - r0) / (r1 - r0), 0.0, 1.0)
                 hw = 5.25 + 0.50 * tv
-                cr = 1.9
-                qx = abs(u) - (hw - cr)
-                qy = max(r0 + cr - v, v - (r1 - cr))
-                sd = min(max(qx, qy), 0.0) + math.hypot(max(qx, 0.0), max(qy, 0.0)) - cr
+                sd = _rr_sd(u, v, r0, r1, hw, 2.3)
                 if sd > 0.5:
                     continue
                 cov = clamp(0.5 - sd, 0.0, 1.0)
-                # lume inlay
-                lhw = hw - 2.15
-                lr0, lr1 = r0 + 2.25, r1 - 2.25
-                lqx = abs(u) - (lhw - 1.0)
-                lqy = max(lr0 + 1.0 - v, v - (lr1 - 1.0))
-                lsd = min(max(lqx, lqy), 0.0) + math.hypot(max(lqx, 0.0), max(lqy, 0.0)) - 1.0
-                if lsd < 0.35:
-                    side = clamp(0.5 - u * 0.085 - (tv - 0.5) * 0.45 + (0.5 - lsd) * 0.0, 0.0, 1.0)
-                    c = mix((214, 218, 214), (247, 249, 246), side)
-                    if lsd > -0.65:
-                        c = mix(c, (176, 182, 184), 0.55)
+                lhw = hw - 2.35
+                lr0, lr1 = r0 + 2.55, r1 - 2.55
+                lsd = _rr_sd(u, v, lr0, lr1, lhw, 1.25)
+                depth = -sd
+                if lsd < 0.5:
+                    if lsd > -0.55:
+                        c = (58, 12, 16)                      # groove / lip shadow
+                    elif lsd > -1.15:
+                        c = (116, 132, 126)                   # lume side wall
+                    else:
+                        top = clamp(0.5 - u * 0.11 - (tv - 0.5) * 0.95, 0.0, 1.0)
+                        c = mix((214, 220, 214), (250, 252, 247), top)
+                        if lsd > -1.55:
+                            c = mix(c, (176, 184, 180), 0.45)
+                        spec = clamp(1.0 - abs(u + lhw * 0.38) / max(0.9, lhw * 0.85), 0.0, 1.0) * \
+                               clamp(1.0 - abs(tv - 0.34) / 0.30, 0.0, 1.0)
+                        c = addc(c, 10 * spec, 10 * spec, 10 * spec)
                 else:
-                    lt = clamp(0.5 - u * 0.075 - (tv - 0.5) * 0.35, 0.0, 1.0)
-                    c = mix((126, 14, 22), (222, 50, 52), 0.22 + 0.80 * lt)
-                    if sd < -0.55 and sd > -1.30:
-                        c = mix(c, (250, 104, 88), 0.45 * (1.0 if u <= 0 else 0.22))
-                    elif sd < -2.4:
-                        c = scalec(c, 0.82)
+                    lt = clamp(0.5 - u * 0.085 - (tv - 0.5) * 0.62, 0.0, 1.0)
+                    c = mix((116, 12, 20), (222, 48, 50), 0.20 + 0.85 * lt)
+                    if depth < 1.9:
+                        b = 1.0 - depth / 1.9
+                        lit = clamp(0.5 - u * 0.10 - (tv - 0.5) * 0.72, 0.0, 1.0)
+                        if lit > 0.52:
+                            c = mix(c, (255, 152, 128), (lit - 0.30) * b * 0.85)
+                        else:
+                            c = mix(c, (62, 5, 9), (0.52 - lit) * b * 0.95)
+                    elif lsd < 1.35:
+                        lip = clamp(1.0 - (lsd - 0.5) / 0.85, 0.0, 1.0)
+                        lit = clamp(0.5 - u * 0.12 - (tv - 0.5) * 0.9, 0.0, 1.0)
+                        if lit > 0.5:
+                            c = mix(c, (252, 132, 108), lip * 0.55)
+                        else:
+                            c = mix(c, (50, 4, 8), lip * 0.70)
                 cv.put(x, y, c, cov)
 
 
@@ -1140,7 +1224,7 @@ def bake_mrg(cv, day, valid, wday=0):
                            ("H", 40.0, 117.6, 4.0), ("L", -33.0, 117.6, 4.0), ("R", -42.0, 117.6, 4.0),
                            ("OFF", -137.0, 117.4, 3.6), ("ON", -158.0, 117.4, 3.6),
                            ("NO", 161.0, 117.4, 3.6), ("YES", 138.0, 117.4, 3.6)]:
-        sf_arc(cv, s, a, r, cap, 0.50, (194, 198, 208), gap=1.3)
+        sf_arc(cv, s, a, r, cap + 0.2, 0.60, (200, 204, 214), gap=1.3)
 
     # ---------- 3) 12 o'clock 24-hour subdial
     x, y = P24
@@ -1161,8 +1245,8 @@ def bake_mrg(cv, day, valid, wday=0):
             arc_bar(cv, k * 15.0, 23.6, 27.2, 0.58, (208, 212, 222), 0.88)
         else:
             arc_bar(cv, k * 15.0, 25.0, 27.2, 0.42, (176, 182, 194), 0.72)
-    sf_text(cv, x, y - 17.8, "24", 5.0, 0.70, (236, 239, 244), gap=0.9)
-    sf_text(cv, x, y + 18.2, "12", 5.2, 0.72, (234, 237, 242), gap=0.9)
+    sf_text(cv, x, y - 17.8, "24", 5.2, 0.92, (238, 241, 246), gap=0.9)
+    sf_text(cv, x, y + 18.2, "12", 5.4, 0.94, (238, 241, 246), gap=0.9)
 
     # ---------- 4) 8 o'clock world-time subdial (weekday/LMH ring, globe, labels)
     x, y = PWT
@@ -1175,14 +1259,14 @@ def bake_mrg(cv, day, valid, wday=0):
         mix((10, 14, 24), (58, 66, 86), clamp(0.5 - (dx * 0.55 + dy * 0.8) / (2 * ri) * 0.75, 0, 1)),
         1.0 + 0.012 * math.sin(d * 2.1)))
     globe(cv, x - 5.0, y + 3.2, 17.8)
-    sf_arc(cv, "SMTWTFS", -33.5, 31.4, 4.15, 0.80, (242, 243, 242), gap=2.40, ocx=x, ocy=y)
-    sf_arc(cv, "LMH", -138.0, 31.4, 4.15, 0.80, (242, 243, 242), gap=3.4, bottom=True, ocx=x, ocy=y)
-    sf_text(cv, x, y - 21.0, "N", 4.4, 0.66, (238, 240, 244))
-    sf_text(cv, x + 14.2, y - 8.2, "LAT.", 3.4, 0.50, (224, 228, 234), gap=0.7)
-    sf_text(cv, x - 16.6, y + 12.4, "PM", 3.4, 0.50, (214, 218, 226), gap=0.7)
-    sf_text(cv, x - 2.2, y + 21.6, "AT", 3.4, 0.50, (214, 218, 226), gap=0.7)
-    sf_text(cv, x + 9.4, y + 13.6, "STD", 3.0, 0.46, (208, 212, 222), gap=0.6)
-    sf_text(cv, x + 16.0, y + 4.6, "DST", 3.0, 0.46, (208, 212, 222), gap=0.6)
+    sf_arc(cv, "SMTWTFS", -33.5, 31.4, 4.30, 0.92, (244, 245, 244), gap=2.30, ocx=x, ocy=y)
+    sf_arc(cv, "LMH", -138.0, 31.4, 4.30, 0.92, (244, 245, 244), gap=3.2, bottom=True, ocx=x, ocy=y)
+    sf_text(cv, x, y - 21.0, "N", 4.6, 0.82, (240, 242, 246))
+    sf_text(cv, x + 14.2, y - 8.2, "LAT.", 3.6, 0.64, (228, 232, 238), gap=0.7)
+    sf_text(cv, x - 16.6, y + 12.4, "PM", 3.6, 0.64, (220, 224, 232), gap=0.7)
+    sf_text(cv, x - 2.2, y + 21.6, "AT", 3.6, 0.64, (220, 224, 232), gap=0.7)
+    sf_text(cv, x + 9.4, y + 13.6, "STD", 3.2, 0.60, (214, 218, 228), gap=0.6)
+    sf_text(cv, x + 16.0, y + 4.6, "DST", 3.2, 0.60, (214, 218, 228), gap=0.6)
 
     # ---------- 5) 6 o'clock world-time 12h subdial
     x, y = P6
@@ -1205,20 +1289,22 @@ def bake_mrg(cv, day, valid, wday=0):
             arc_bar(cv, k * 6.0, 22.0, 26.8, 0.52, (210, 214, 224), 0.82)
         else:
             arc_bar(cv, k * 6.0, 24.2, 26.8, 0.30, (176, 166, 176), 0.55)
-    sf_text(cv, x, y - 18.6, "12", 5.4, 0.74, (236, 239, 244), gap=0.9)
-    sf_text(cv, x, y + 18.8, "6", 5.6, 0.78, (236, 239, 244))
+    sf_text(cv, x, y - 18.6, "12", 5.6, 0.96, (238, 241, 246), gap=0.9)
+    sf_text(cv, x, y + 18.8, "6", 5.8, 1.00, (238, 241, 246))
 
     # P / A (world-time AM/PM) between the 8 and 6 o'clock subdials
-    sf_text(cv, 134.5, 229.5, "P", 5.4, 0.76, (206, 209, 216), shadow=(10, 12, 18))
-    sf_text(cv, 148.5, 229.5, "A", 5.4, 0.76, (206, 209, 216), shadow=(10, 12, 18))
+    sf_text(cv, 134.5, 229.5, "P", 5.6, 0.95, (212, 215, 222), shadow=(10, 12, 18))
+    sf_text(cv, 148.5, 229.5, "A", 5.6, 0.95, (212, 215, 222), shadow=(10, 12, 18))
 
     # ---------- 6) hour markers: tapered red frame + white lume inlay
     mrg_marker(cv, 0.0, 94.0, 120.0, off=6.5)
     for h in range(1, 12):
-        if h in (3, 8):
-            continue
         r0, r1 = 82.0, 120.0
-        if h == 6:
+        if h == 3:
+            r0, r1 = 110.0, 121.0
+        elif h == 8:
+            r0, r1 = 108.5, 121.0
+        elif h == 6:
             r0 = 111.0
         elif h == 5 or h == 7:
             r0 = 88.0
@@ -1232,7 +1318,7 @@ def bake_mrg(cv, day, valid, wday=0):
 
     # ---------- 7a) 3 o'clock red-framed LCD (weekday / NYC / CHI)
     lx, ly = PLCD
-    HX, HY = 18.0, 27.0
+    HX, HY = 16.0, 26.0
     for y in range(int(ly - 29), int(ly + 30)):
         for x in range(int(lx - 20), int(lx + 21)):
             dx = x + 0.5 - lx
@@ -1264,12 +1350,12 @@ def bake_mrg(cv, day, valid, wday=0):
                         else:
                             c = (14, 16, 14)
             cv.put(x, y, c, cov)
-    for yy in (ly - 11.2, ly + 1.6):
-        cv.capsule(lx - 8.2, yy, lx + 8.2, yy, 0.34, 0.34, (142, 154, 146), 0.80)
+    for yy in (ly - 10.7, ly + 2.0):
+        cv.capsule(lx - 6.6, yy, lx + 6.6, yy, 0.38, 0.38, (142, 154, 146), 0.80)
     wd = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"][wday % 7] if valid else "---"
-    sf_text(cv, lx, ly - 16.8, wd, 3.7, 0.52, (152, 178, 162), gap=0.9)
-    sf_text(cv, lx, ly - 5.2, "NYC", 6.0, 0.82, (232, 242, 236), gap=1.25, shadow=(2, 4, 3))
-    sf_text(cv, lx, ly + 8.6, "CHI", 6.0, 0.82, (232, 242, 236), gap=1.25, shadow=(2, 4, 3))
+    sf_text(cv, lx, ly - 15.6, wd, 4.2, 0.52, (164, 190, 174), gap=1.0)
+    sf_text(cv, lx, ly - 4.2, "NYC", 6.2, 0.86, (234, 244, 238), gap=1.9, shadow=(2, 4, 3))
+    sf_text(cv, lx, ly + 9.0, "CHI", 6.2, 0.86, (234, 244, 238), gap=1.9, shadow=(2, 4, 3))
 
     # ---------- 7b) 4 o'clock diamond date window (chamfered frame, black glass, bold digit)
     dx0, dy0 = PDATE
@@ -1301,23 +1387,23 @@ def bake_mrg(cv, day, valid, wday=0):
     else:
         dtxt = "--"
     if len(dtxt) == 1:
-        sf_text(cv, dx0, dy0, dtxt, 16.5, 1.55, (240, 242, 245), shadow=(8, 10, 14))
+        sf_text(cv, dx0, dy0, dtxt, 17.0, 1.95, (242, 244, 247), shadow=(8, 10, 14))
     else:
-        sf_text(cv, dx0, dy0, dtxt, 11.0, 1.05, (240, 242, 245), gap=0.45, shadow=(8, 10, 14))
+        sf_text(cv, dx0, dy0, dtxt, 11.4, 1.25, (242, 244, 247), gap=1.0, shadow=(8, 10, 14))
 
     # ---------- 8) brand lettering
-    sf_text(cv, 231.0, 172.5, "MR-G", 10.8, 1.42, (212, 36, 44), gap=1.5,
-            shadow=(60, 8, 12), hi=(250, 104, 90))
-    sf_text(cv, 231.0, 187.5, "CASIO", 6.0, 0.96, (232, 235, 238), gap=1.9, shadow=(10, 10, 16))
+    sf_text(cv, 231.0, 172.5, "MR-G", 11.0, 1.55, (214, 38, 46), gap=2.0,
+            shadow=(58, 8, 12), hi=(252, 112, 96))
+    sf_text(cv, 231.0, 187.5, "CASIO", 6.4, 0.86, (234, 237, 240), gap=1.6, shadow=(10, 10, 16))
 
     # ---------- 9) bezel: 4 Phillips screws, G-SHOCK / MR-G engravings
     for ang in (32.0, 148.0, 212.0, 328.0):
         sx, sy = polar(ang, 145.5)
         screw(cv, sx, sy, ang)
-    sf_arc(cv, "G-SHOCK", 0.0, 144.0, 12.4, 1.32, (184, 188, 194), gap=3.6,
-           shadow=(26, 28, 32), hi=(232, 235, 238))
-    sf_arc(cv, "MR-G", 180.0, 145.0, 12.4, 1.32, (184, 188, 194), gap=6.0, bottom=True,
-           shadow=(26, 28, 32), hi=(232, 235, 238))
+    sf_arc(cv, "G-SHOCK", 0.0, 144.0, 12.8, 1.45, (180, 184, 190), gap=4.1,
+           shadow=(24, 26, 30), hi=(220, 224, 228))
+    sf_arc(cv, "MR-G", 180.0, 145.0, 12.8, 1.45, (180, 184, 190), gap=7.0, bottom=True,
+           shadow=(24, 26, 30), hi=(220, 224, 228))
 
     # ---------- 10) crystal glare (very soft)
     for y in range(0, H):
