@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """M3.14 clock face offline preview (mirrors components/tank_scene/clock_face.c).
 
-Renders the four de-identified watch styles at 360x360 for visual tuning before
+Renders the five watch styles at 360x360 for visual tuning before
 porting parameters to C. Output goes to art_src/preview/ (not tracked).
 
 Usage:
-    py -3 tools/clock_face_preview.py                 # 4 faces + 2x2 sheet at 10:09:36
+    py -3 tools/clock_face_preview.py                 # 5 faces + sheet at 10:09:36
     py -3 tools/clock_face_preview.py --hh 20 --mm 18 --ss 34
 """
 import math
@@ -701,24 +701,284 @@ def bake_oak(cv, day, valid):
 
 
 # ---------------- MR-G Gassan (MRG-G2000GA-1ADR) ----------------
-MRG_OUT = 168.0      # bezel outer edge
-MRG_VIO = 170.6      # deep-violet titanium case rim
-MRG_IN = 131.0       # bezel inner edge (crystal edge)
-MRG_DIAL = 118.0     # dial radius (rehaut ring 118..131)
-P24 = (180.0, 124.0)   # 12 o'clock 24-hour subdial
-PWT = (108.0, 193.0)   # 8 o'clock world-time (hour/min) subdial
-P6 = (183.0, 252.0)    # 6 o'clock world-time 12h subdial
-PLCD = (283.0, 181.0)  # 3 o'clock LCD (weekday / NYC / CHI)
-PDATE = (253.0, 226.0)  # 4 o'clock diamond date window
+MRG_CASE = 170.8     # deep-violet Cobarion titanium case rim
+MRG_A = 153.5        # brushed bezel octagon apothem
+MRG_GUN = 158.5      # dark gunmetal mounting frame octagon apothem
+MRG_CRY = 126.0      # crystal / rehaut outer edge
+MRG_DIAL = 115.0     # flat dial radius (rehaut 115..126)
+MRG_BEV = 133.5      # polished conical bevel ends / brushed bezel starts
+P24 = (180.0, 124.0)
+PWT = (110.0, 192.0)
+P6 = (183.0, 251.0)
+PLCD = (280.0, 180.0)
+PDATE = (252.0, 225.0)
 
-MRG_STEEL = (212, 216, 220)
-MRG_RED = (208, 34, 42)
-MRG_LUME = (236, 238, 238)
+MRG_STEEL = (208, 213, 219)
+MRG_RED = (206, 36, 42)
+MRG_LUME = (236, 238, 236)
+MRG_GOLD = (190, 158, 84)
+
+
+# ---- stroke (vector) font: cap height 7 units, y up ----
+def _ell(cx, cy, rx, ry, a0, a1, n=10):
+    return [(cx + rx * math.cos(math.radians(a0 + (a1 - a0) * i / n)),
+             cy + ry * math.sin(math.radians(a0 + (a1 - a0) * i / n))) for i in range(n + 1)]
+
+
+GLYPHS = {
+    "A": (4.0, [[(0, 0), (0, 4.3), (2.0, 7), (4, 4.3), (4, 0)], [(0.55, 2.35), (3.45, 2.35)]]),
+    "B": (4.0, [[(0, 0), (0, 7)], [(0, 7)] + _ell(2.25, 5.35, 1.75, 1.65, 90, -90, 6) + [(0, 3.7)],
+                [(0, 3.7)] + _ell(2.45, 1.85, 1.75, 1.85, 90, -90, 6) + [(0, 0)]]),
+    "C": (4.0, [_ell(2.2, 3.5, 2.1, 3.5, 48, 312, 12)]),
+    "D": (4.0, [[(0, 0), (0, 7), (0.9, 7)] + _ell(0.9, 3.5, 3.1, 3.5, 90, -90, 8) + [(0, 0)]]),
+    "E": (3.6, [[(3.6, 0), (0, 0), (0, 7), (3.6, 7)], [(0, 3.6), (2.8, 3.6)]]),
+    "F": (3.6, [[(3.6, 7), (0, 7), (0, 0)], [(0, 3.6), (2.8, 3.6)]]),
+    "G": (4.05, [_ell(2.05, 3.5, 2.05, 3.5, 52, 352, 12) + [(4.05, 3.0), (2.4, 3.0)]]),
+    "H": (4.0, [[(0, 0), (0, 7)], [(4, 0), (4, 7)], [(0, 3.6), (4, 3.6)]]),
+    "I": (0.8, [[(0.4, 0), (0.4, 7)]]),
+    "J": (3.2, [[(3.2, 7), (3.2, 1.7)] + _ell(1.6, 1.7, 1.6, 1.7, 0, -180, 6)]),
+    "K": (4.0, [[(0, 0), (0, 7)], [(4.0, 7), (0, 3.0)], [(1.5, 4.2), (4, 0)]]),
+    "L": (3.4, [[(0, 7), (0, 0), (3.4, 0)]]),
+    "M": (5.0, [[(0, 0), (0, 7), (2.5, 2.0), (5, 7), (5, 0)]]),
+    "N": (4.0, [[(0, 0), (0, 7), (4, 0), (4, 7)]]),
+    "O": (4.0, [_ell(2.0, 3.5, 2.0, 3.5, 0, 360, 16)]),
+    "P": (4.0, [[(0, 0), (0, 7)], [(0, 7)] + _ell(2.05, 5.15, 2.05, 1.85, 90, -90, 6) + [(0, 3.3)]]),
+    "Q": (4.1, [_ell(2.0, 3.5, 2.0, 3.5, 0, 360, 16), [(2.5, 1.5), (4.2, -0.2)]]),
+    "R": (4.0, [[(0, 0), (0, 7)], [(0, 7)] + _ell(2.05, 5.15, 2.05, 1.85, 90, -90, 6) + [(0, 3.3)],
+                [(2.0, 3.3), (4.05, 0)]]),
+    "S": (4.0, [_ell(2.0, 5.3, 1.95, 1.7, 30, 250, 8) + _ell(2.0, 1.9, 2.0, 1.9, 110, 380, 8)]),
+    "T": (4.0, [[(0, 7), (4, 7)], [(2, 7), (2, 0)]]),
+    "U": (4.0, [[(0, 7), (0, 1.9)] + _ell(2.0, 1.9, 2.0, 1.9, 180, 360, 8) + [(4, 7)]]),
+    "V": (4.0, [[(0, 7), (2, 0), (4, 7)]]),
+    "W": (5.0, [[(0, 7), (1.05, 0), (2.5, 4.6), (3.95, 0), (5, 7)]]),
+    "X": (4.0, [[(0, 0), (4, 7)], [(0, 7), (4, 0)]]),
+    "Y": (4.0, [[(0, 7), (2, 3.3)], [(4, 7), (2, 3.3)], [(2, 3.3), (2, 0)]]),
+    "Z": (4.0, [[(0, 7), (4, 7), (0, 0), (4, 0)]]),
+    "-": (2.4, [[(0, 3.6), (2.4, 3.6)]]),
+    ".": (0.7, [[(0.35, 0.35), (0.35, 0.35)]]),
+    "0": (4.0, [_ell(2.0, 3.5, 2.0, 3.5, 0, 360, 16)]),
+    "1": (3.4, [[(0.6, 5.5), (2.0, 7), (2.0, 0)], [(0.5, 0), (3.3, 0)]]),
+    "2": (4.0, [_ell(2.0, 5.2, 2.0, 1.8, 165, -30, 10) + [(0, 0), (4, 0)]]),
+    "3": (4.0, [_ell(2.0, 5.3, 1.95, 1.7, 150, -75, 8) + _ell(2.0, 1.9, 2.0, 1.9, 85, -150, 8)]),
+    "4": (4.0, [[(3.1, 0), (3.1, 7), (0, 2.4), (4, 2.4)]]),
+    "5": (4.0, [[(3.7, 7), (0.45, 7), (0.25, 4.3), (1.0, 4.45)] + _ell(2.0, 2.3, 2.0, 2.3, 120, -145, 9)]),
+    "6": (4.0, [_ell(2.0, 2.2, 2.0, 2.2, 0, 360, 14), [(0.15, 3.4)] + _ell(2.1, 4.4, 1.95, 2.1, 175, 65, 8)]),
+    "7": (4.0, [[(0, 7), (4, 7), (1.6, 0)]]),
+    "8": (4.0, [_ell(2.0, 5.25, 1.85, 1.75, 0, 360, 14), _ell(2.0, 1.85, 2.05, 1.85, 0, 360, 14)]),
+    "9": (4.0, [_ell(2.0, 4.8, 2.0, 2.2, 0, 360, 14), [(3.9, 3.4)] + _ell(2.0, 2.6, 1.95, 2.1, 10, -115, 7)]),
+    " ": (2.4, []),
+}
+
+
+def _sf_glyphs(s):
+    out = []
+    for ch in s:
+        g = GLYPHS.get(ch)
+        out.append((g if g else GLYPHS["-"]))
+    return out
+
+
+def _sf_caps(cv, pts, r, col, a=1.0):
+    if len(pts) == 1:
+        cv.capsule(pts[0][0], pts[0][1], pts[0][0], pts[0][1], r, r, col, a)
+        return
+    for i in range(len(pts) - 1):
+        cv.capsule(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1], r, r, col, a)
+
+
+def sf_text(cv, cx, cy, s, cap, r, col, gap=1.5, shadow=None, hi=None):
+    """Stroke text centered at (cx, cy); r = stroke half width in px."""
+    sc = cap / 7.0
+    gs = _sf_glyphs(s)
+    total = sum(g[0] for g in gs) * sc + gap * (len(s) - 1)
+    passes = []
+    if shadow is not None:
+        passes.append((shadow, 0.9 * max(0.7, r), 0.9 * max(0.7, r)))
+    if hi is not None:
+        passes.append((hi, -0.55, -0.55))
+    passes.append((col, 0.0, 0.0))
+    for pcol, ox, oy in passes:
+        x = cx - total / 2.0
+        for g in gs:
+            w, polys = g
+            for poly in polys:
+                pts = [(x + px * sc + ox, cy + (3.5 - py) * sc + oy) for (px, py) in poly]
+                _sf_caps(cv, pts, r, pcol)
+            x += w * sc + gap
+
+
+def sf_arc(cv, s, ang_c, rr, cap, r, col, gap=2.0, bottom=False, ocx=CX, ocy=CY, shadow=None, hi=None):
+    """Stroke text along a circle; bottom=True keeps glyphs upright on the lower arc."""
+    sc = cap / 7.0
+    gs = _sf_glyphs(s)
+    ws = [g[0] * sc for g in gs]
+    total = sum(ws) + gap * (len(s) - 1)
+    ang = math.radians(ang_c)
+    passes = []
+    if shadow is not None:
+        passes.append((shadow, 0.9, 0.9))
+    if hi is not None:
+        passes.append((hi, -0.55, -0.55))
+    passes.append((col, 0.0, 0.0))
+    for pcol, ox, oy in passes:
+        acc = 0.0
+        for g, w in zip(gs, ws):
+            wu, polys = g
+            off = acc + w / 2.0 - total / 2.0
+            if bottom:
+                phi = ang - off / rr
+                rx, ry = math.sin(phi), -math.cos(phi)
+                px, py = ocx + rx * rr, ocy + ry * rr
+                ux, uy = -math.cos(phi), -math.sin(phi)
+                vx, vy = -rx, -ry
+            else:
+                phi = ang + off / rr
+                rx, ry = math.sin(phi), -math.cos(phi)
+                px, py = ocx + rx * rr, ocy + ry * rr
+                ux, uy = math.cos(phi), math.sin(phi)
+                vx, vy = rx, ry
+            for poly in polys:
+                pts = []
+                for (gx, gy) in poly:
+                    lu = (gx - wu / 2.0) * sc
+                    lv = (gy - 3.5) * sc
+                    pts.append((px + ux * lu + vx * lv + ox, py + uy * lu + vy * lv + oy))
+                _sf_caps(cv, pts, r, pcol)
+            acc += w + gap
+
+
+def oct_sdf(dx, dy, A):
+    sd = -1e9
+    for k in range(8):
+        a = math.radians(k * 45.0)
+        d = dx * math.cos(a) + dy * math.sin(a) - A
+        if d > sd:
+            sd = d
+    return sd
+
+
+def oct_facet(dx, dy):
+    """Nearest octagon facet normal angle (screen radians)."""
+    best, ba = -1e9, 0.0
+    for k in range(8):
+        a = math.radians(k * 45.0)
+        d = dx * math.cos(a) + dy * math.sin(a)
+        if d > best:
+            best, ba = d, a
+    return ba
+
+
+def _lt(dx, dy):
+    """Light factor 0..1, light from upper-left."""
+    return clamp(0.5 - (dx * 0.6 + dy * 0.8), 0.0, 1.0)
+
+
+def purple_col(dx, dy, d):
+    t = clamp(0.5 + (dx * 0.55 + dy * 0.83) / 342.0, 0.0, 1.0)
+    c = mix((130, 68, 150), (32, 15, 42), t)
+    m = math.sin(dx * 0.60 + dy * 0.28) * math.sin(dx * 0.24 - dy * 0.83)
+    c = scalec(c, 0.90 + 0.17 * m + 0.035 * math.sin(dx * 1.7 + dy * 0.9))
+    c = addc(c, 26 * clamp((-dx * 0.6 - dy * 0.8) / 242.0, 0, 1) ** 2,
+             20 * clamp((-dx * 0.6 - dy * 0.8) / 242.0, 0, 1) ** 2,
+             26 * clamp((-dx * 0.6 - dy * 0.8) / 242.0, 0, 1) ** 2)
+    if d > 166:
+        c = scalec(c, 0.55 + 0.45 * max(0.0, 1.0 - (d - 166.0) / 5.5))
+    return c
+
+
+def gun_col(dx, dy, d, sd):
+    fa = oct_facet(dx, dy)
+    lit = clamp(0.5 + 0.5 * math.cos(fa - math.radians(225.0)), 0.0, 1.0)
+    t = clamp(0.5 + (dx * 0.55 + dy * 0.83) / 342.0, 0.0, 1.0)
+    c = mix((92, 96, 104), (26, 28, 34), t)
+    c = scalec(c, 0.84 + 0.32 * lit)
+    if sd > -1.6:
+        c = mix(c, (128, 132, 140), clamp(1.0 - (-sd) / 1.6, 0.0, 1.0) * 0.65)
+    elif sd < -4.4:
+        c = scalec(c, 0.55)
+    return c
+
+
+def bezel_col(dx, dy, d, sd):
+    if d < MRG_BEV:
+        t = clamp((d - MRG_CRY) / (MRG_BEV - MRG_CRY), 0.0, 1.0)
+        la = math.cos(math.radians(math.degrees(math.atan2(dy, dx)) + 135.0))
+        k = clamp(0.5 + 0.5 * la, 0.0, 1.0)
+        c = mix((86, 92, 104), (238, 241, 245), k)
+        c = scalec(c, 0.82 + 0.26 * math.sin(math.pi * t) + 0.08 * t)
+        if d < MRG_CRY + 0.9:
+            c = (34, 36, 42)
+        elif t > 0.90:
+            c = (46, 48, 56)
+        return c
+    t = clamp(0.5 + (dx * 0.55 + dy * 0.83) / 342.0, 0.0, 1.0)
+    c = mix((156, 160, 166), (56, 60, 67), t)
+    fa = oct_facet(dx, dy)
+    lit = clamp(0.5 + 0.5 * math.cos(fa - math.radians(225.0)), 0.0, 1.0)
+    c = scalec(c, 0.80 + 0.34 * lit)
+    faa = oct_facet(dx, dy)
+    along = -dx * math.sin(faa) + dy * math.cos(faa)
+    br = math.sin(along * 2.3 + faa * 3.0) * 0.60 + math.sin(along * 5.1 + d * 0.12) * 0.40
+    c = scalec(c, 1.0 + 0.042 * br)
+    hl = clamp((-dx - dy) / 241.0, 0.0, 1.0)
+    c = addc(c, 48 * hl * hl, 50 * hl * hl, 52 * hl * hl)
+    if sd > -2.6:
+        e = clamp((sd + 2.6) / 2.6, 0.0, 1.0)
+        if lit > 0.55:
+            c = mix(c, (206, 210, 214), e * 0.80)
+        else:
+            c = mix(c, (28, 30, 36), e * 0.75)
+    if sd > -0.55:
+        c = (30, 32, 38)
+    return c
+
+
+def rehaut_col(dx, dy, d):
+    t = (d - MRG_DIAL) / (MRG_CRY - MRG_DIAL)
+    lt = clamp(0.5 - (dx * 0.5 + dy * 0.8) / 150.0, 0.0, 1.0)
+    c = mix((12, 14, 20), (58, 64, 82), lt * (0.35 + 0.65 * t))
+    if d > MRG_CRY - 1.8:
+        c = mix(c, (150, 156, 168), clamp((d - (MRG_CRY - 1.8)) / 1.4, 0.0, 1.0) * 0.55)
+    if d < MRG_DIAL + 1.4:
+        c = scalec(c, 0.42)
+    return c
+
+
+def dial_col(dx, dy, d):
+    lt = clamp(0.5 - (dx * 0.55 + dy * 0.80) / 115.0 * 0.58, 0.0, 1.0)
+    c = mix((14, 18, 34), (68, 80, 116), lt * 0.97)
+    g = math.sin(dx * 2.65 + 0.7 * math.sin(dy * 0.12)) * 0.5 + 0.5
+    c = scalec(c, 0.91 + 0.14 * g)
+    c = addc(c, 5 * lt * lt, 7 * lt * lt, 12 * lt * lt)
+    c = scalec(c, 1.0 + 0.16 * clamp(1.0 - d / 115.0, 0.0, 1.0) ** 2)
+    if d > 108.5:
+        c = scalec(c, 0.50 + 0.50 * clamp((MRG_DIAL - d) / 6.5, 0.0, 1.0))
+    return c
+
+
+def red_col(dx, dy, d, r0, r1):
+    t = clamp(0.5 - (dx * 0.6 + dy * 0.8) / (r1 * 1.05) * 0.60, 0.0, 1.0)
+    edge = clamp((d - r0) / (r1 - r0), 0.0, 1.0)
+    bevel = 0.76 + 0.36 * math.sin(math.pi * edge)
+    hl = clamp(1.0 - abs((dx * 0.62 + dy * 0.78) / r1 + 0.42) * 1.7, 0.0, 1.0)
+    c = mix((104, 10, 18), (204, 34, 42), 0.30 + 0.70 * t)
+    c = scalec(c, bevel * 0.92 + 0.10 * hl)
+    c = addc(c, 40 * hl, 16 * hl, 12 * hl)
+    return c
+
+
+def gold_col(dx, dy, d):
+    hl = clamp(0.5 - (dx * 0.6 + dy * 0.8), 0.0, 1.0)
+    return mix((104, 82, 40), (224, 200, 126), hl)
+
+
+def mrg_seg(cv, x0, y0, x1, y1, r0, r1, col, a=1.0):
+    cv.capsule(x0, y0, x1, y1, r0, r1, col, a)
 
 
 def globe(cv, cx, cy, R):
     lons = (-60.0, -30.0, 0.0, 30.0, 60.0)
-    lats = (-50.0, -25.0, 0.0, 25.0, 50.0)
+    lats = (-60.0, -30.0, 0.0, 30.0, 60.0)
     for y in range(int(cy - R - 1), int(cy + R + 2)):
         for x in range(int(cx - R - 1), int(cx + R + 2)):
             dx = x + 0.5 - cx
@@ -729,253 +989,427 @@ def globe(cv, cx, cy, R):
                 continue
             u = dx / R
             v = dy / R
-            lit = clamp(0.62 - 0.50 * (u * 0.5 + v * 0.8), 0.0, 1.0)
-            c = mix((16, 20, 26), (104, 110, 114), lit)
+            lit = clamp(0.52 - 0.62 * (u * 0.55 + v * 0.80) + 0.22 * math.sqrt(max(0.0, 1.0 - u * u - v * v)),
+                        0.0, 1.0)
+            c = mix((9, 14, 28), (54, 76, 104), lit)
             line = False
-            sv = math.sqrt(max(0.0, 1.0 - v * v))
-            for lo in lons:
-                xu = math.sin(math.radians(lo)) * sv
-                if abs(u - xu) < 0.055 / max(0.40, sv):
-                    line = True
-                    break
-            if not line:
+            if u * u + v * v < 1.02:
                 for la in lats:
-                    yv = math.sin(math.radians(la))
-                    if abs(v - yv) < 0.055:
+                    if abs(v - math.sin(math.radians(la))) * R < 0.45:
                         line = True
                         break
+                if not line:
+                    sv = math.sqrt(max(0.0, 1.0 - v * v))
+                    for lo in lons:
+                        if abs(u - math.sin(math.radians(lo)) * sv) < 0.45 / R * max(0.55, sv) * 1.25:
+                            line = True
+                            break
             if line:
-                c = mix(c, (182, 188, 192), 0.80)
-            if d > R - 1.4:
-                c = scalec(c, 0.50)
+                c = mix(c, (158, 172, 190), 0.72)
+            gl = clamp(1.0 - math.hypot(u + 0.36, v + 0.30) / 0.42, 0.0, 1.0)
+            c = addc(c, 60 * gl * gl, 66 * gl * gl, 74 * gl * gl)
+            if d > R - 1.2:
+                c = scalec(c, 0.45)
             cv.put(x, y, c, cov)
 
 
 def mrg_marker(cv, ang, r0, r1, off=0.0):
     a = math.radians(ang)
-    px, py = math.cos(a), math.sin(a)
+    rax, ray = math.sin(a), -math.cos(a)
+    tax, tay = math.cos(a), math.sin(a)
     for sgn in ((-1.0, 1.0) if off > 0 else (0.0,)):
-        ox, oy = px * off * sgn, py * off * sgn
-        ax, ay = polar(ang, r0)
-        bx, by = polar(ang, r1)
-        cv.capsule(ax + ox, ay + oy, bx + ox, by + oy, 4.6, 4.6, (200, 30, 38))
-        cx0, cy0 = polar(ang, r0 + 3.6)
-        cx1, cy1 = polar(ang, r1 - 3.0)
-        cv.capsule(cx0 + ox, cy0 + oy, cx1 + ox, cy1 + oy, 2.9, 2.9, MRG_LUME)
-        cv.capsule(cx0 + ox, cy0 + oy, cx1 + ox, cy1 + oy, 1.2, 1.2, (216, 226, 198), 0.9)
+        p0x, p0y = polar(ang, r0 - 2.0)
+        p1x, p1y = polar(ang, r1 + 2.0)
+        x0 = int(min(p0x, p1x) - 8.0 - off)
+        x1 = int(max(p0x, p1x) + 8.0 + off)
+        y0 = int(min(p0y, p1y) - 8.0 - off)
+        y1 = int(max(p0y, p1y) + 8.0 + off)
+        for y in range(y0, y1 + 1):
+            for x in range(x0, x1 + 1):
+                px = x + 0.5 - CX
+                py = y + 0.5 - CY
+                v = px * rax + py * ray
+                if v < r0 - 1.5 or v > r1 + 1.5:
+                    continue
+                u = px * tax + py * tay - off * sgn
+                if abs(u) > 7.5:
+                    continue
+                tv = clamp((v - r0) / (r1 - r0), 0.0, 1.0)
+                hw = 5.25 + 0.50 * tv
+                cr = 1.9
+                qx = abs(u) - (hw - cr)
+                qy = max(r0 + cr - v, v - (r1 - cr))
+                sd = min(max(qx, qy), 0.0) + math.hypot(max(qx, 0.0), max(qy, 0.0)) - cr
+                if sd > 0.5:
+                    continue
+                cov = clamp(0.5 - sd, 0.0, 1.0)
+                # lume inlay
+                lhw = hw - 2.15
+                lr0, lr1 = r0 + 2.25, r1 - 2.25
+                lqx = abs(u) - (lhw - 1.0)
+                lqy = max(lr0 + 1.0 - v, v - (lr1 - 1.0))
+                lsd = min(max(lqx, lqy), 0.0) + math.hypot(max(lqx, 0.0), max(lqy, 0.0)) - 1.0
+                if lsd < 0.35:
+                    side = clamp(0.5 - u * 0.085 - (tv - 0.5) * 0.45 + (0.5 - lsd) * 0.0, 0.0, 1.0)
+                    c = mix((214, 218, 214), (247, 249, 246), side)
+                    if lsd > -0.65:
+                        c = mix(c, (176, 182, 184), 0.55)
+                else:
+                    lt = clamp(0.5 - u * 0.075 - (tv - 0.5) * 0.35, 0.0, 1.0)
+                    c = mix((126, 14, 22), (222, 50, 52), 0.22 + 0.80 * lt)
+                    if sd < -0.55 and sd > -1.30:
+                        c = mix(c, (250, 104, 88), 0.45 * (1.0 if u <= 0 else 0.22))
+                    elif sd < -2.4:
+                        c = scalec(c, 0.82)
+                cv.put(x, y, c, cov)
 
 
-def sub_hand(cv, sx, sy, ang, tip, back, w0, w1, col):
-    a = math.radians(ang)
-    dx, dy = math.sin(a), -math.cos(a)
-    cv.capsule(sx - dx * back, sy - dy * back, sx + dx * tip, sy + dy * tip, w0, w1, col)
+def screw(cv, sx, sy, ang):
+    cv.disc(sx, sy, 14.2, lambda dx, dy, d: mix((86, 90, 98), (18, 20, 24),
+                                                clamp(0.5 - (dx * 0.5 + dy * 0.86) / 30.0, 0.0, 1.0)))
+    cv.disc(sx, sy, 12.4, lambda dx, dy, d: mix((84, 88, 96), (206, 211, 216),
+                                                clamp(0.5 - (dx * 0.5 + dy * 0.86) / 24.8 * 0.95, 0.0, 1.0)))
+    for y in range(int(sy - 12), int(sy + 13)):
+        for x in range(int(sx - 12), int(sx + 13)):
+            dx = x + 0.5 - sx
+            dy = y + 0.5 - sy
+            d = math.hypot(dx, dy)
+            if d > 11.2:
+                continue
+            cov = clamp(10.7 - d + 0.5, 0.0, 1.0)
+            lt = clamp(0.5 - (dx * 0.5 + dy * 0.86) / 22.0, 0.0, 1.0)
+            c = mix((96, 100, 108), (188, 192, 198), lt)
+            c = scalec(c, 0.92 + 0.08 * math.sin(d * 3.4 + 0.6))
+            if d < 2.2:
+                c = scalec(c, 0.65)
+            cv.put(x, y, c, cov)
+    ca = math.radians(ang * 0.5 + 24.0)
+    ux, uy = math.cos(ca), math.sin(ca)
+    vx, vy = -uy, ux
+    for (uxx, uyy, L, hw) in ((ux, uy, 8.9, 1.95), (vx, vy, 8.3, 1.85)):
+        cv.capsule(sx - uxx * L - 0.45, sy - uyy * L - 0.45, sx + uxx * L - 0.45, sy + uyy * L - 0.45,
+                   hw + 0.50, hw + 0.50, (168, 172, 180), 0.55)
+    for (uxx, uyy, L, hw) in ((ux, uy, 8.4, 1.8), (vx, vy, 7.8, 1.7)):
+        cv.capsule(sx - uxx * L, sy - uyy * L, sx + uxx * L, sy + uyy * L, hw, hw, (20, 22, 26))
+    cv.disc(sx, sy, 2.5, (14, 16, 20))
 
 
 def bake_mrg(cv, day, valid, wday=0):
-    # ---------- 1) big pass: violet rim / brushed Cobarion bezel / rehaut / dial
+    # ---------- 1) base pass: violet case / gunmetal frame / octagon bezel / crystal / dial
     for y in range(H):
         dy = y + 0.5 - CY
-        if abs(dy) > 171:
+        if abs(dy) > MRG_CASE + 1:
             continue
         for x in range(W):
             dx = x + 0.5 - CX
-            if abs(dx) > 171:
+            if abs(dx) > MRG_CASE + 1:
                 continue
             d = math.hypot(dx, dy)
-            if d > MRG_VIO + 0.5:
+            if d > MRG_CASE + 0.5:
                 continue
-            if d >= MRG_OUT:
-                t = clamp((-dx * 0.55 - dy * 0.835) / (2 * 168 * 0.55) + 0.5, 0.0, 1.0)
-                c = mix((122, 74, 138), (42, 22, 52), t)
-                c = scalec(c, 1.0 + 0.10 * math.sin(dx * 1.3 + dy * 0.7) + 0.06 * math.sin(dx * 0.5 - dy * 1.9))
-                cov = clamp(MRG_VIO - d + 0.5, 0.0, 1.0)
-                cv.put(x, y, c, cov)
+            ccase = clamp(MRG_CASE - d + 0.5, 0.0, 1.0)
+            if d < MRG_CRY - 1.0:
+                if d >= MRG_DIAL:
+                    cv.put(x, y, rehaut_col(dx, dy, d), 1.0)
+                else:
+                    cv.put(x, y, dial_col(dx, dy, d), 1.0)
                 continue
-            if d >= MRG_IN:
-                t = clamp((dx * 0.60 + dy * 0.80) / (2 * 168 * 0.55) + 0.5, 0.0, 1.0)
-                c = mix((128, 132, 136), (50, 54, 60), t)
-                k = 1.0 + 0.045 * math.sin(dx * 0.55 - dy * 0.35) + 0.02 * math.sin(dx * 1.7 + 0.7)
-                c = scalec(c, k)
-                if d < 137.2:  # crescent mirror bevel
-                    tb = clamp((d - MRG_IN) / 6.2, 0.0, 1.0)
-                    c = mix((206, 210, 214), (138, 143, 148), tb)
-                elif d < 138.6:
-                    c = (36, 38, 42)
-                elif d < 141.0:
-                    c = scalec(c, 0.86)
-                if d > 165.0:
-                    lit = clamp((dx * 0.60 + dy * 0.80) / 168.0 * 0.5 + 0.5, 0.0, 1.0)
-                    c = addc(c, 12 + 16 * lit, 12 + 16 * lit, 13 + 16 * lit)
-                cv.put(x, y, c, 1.0)
-                continue
-            if d >= MRG_DIAL:
-                t = (d - MRG_DIAL) / (MRG_IN - MRG_DIAL)
-                light = clamp(0.5 + (dx * (-0.55) + dy * (-0.835)) / 240.0, 0.0, 1.0)
-                c = mix((8, 9, 12), (44, 48, 56), light)
-                c = scalec(c, 0.75 + 0.35 * t)
-                if d < MRG_DIAL + 1.2:
-                    c = scalec(c, 0.45)
-                cv.put(x, y, c, 1.0)
-                continue
-            c = mix((44, 48, 62), (17, 19, 29), clamp(d / MRG_DIAL, 0.0, 1.0))
-            c = scalec(c, 1.0 + 0.012 * math.sin(d * 2.2))
-            cv.put(x, y, c, 1.0)
+            cv.put(x, y, purple_col(dx, dy, d), ccase)
+            if d > MRG_CRY - 1.5:
+                sg = oct_sdf(dx, dy, MRG_GUN)
+                if sg < 1.0:
+                    cv.put(x, y, gun_col(dx, dy, d, sg), clamp(0.5 - sg, 0.0, 1.0) * ccase)
+                so = oct_sdf(dx, dy, MRG_A)
+                if so < 1.0:
+                    cv.put(x, y, bezel_col(dx, dy, d, so), clamp(0.5 - so, 0.0, 1.0) * ccase)
+            if d < MRG_CRY + 1.0:
+                cov = clamp(MRG_CRY - d + 0.5, 0.0, 1.0)
+                if d >= MRG_DIAL:
+                    dc = rehaut_col(dx, dy, d)
+                else:
+                    dc = dial_col(dx, dy, d)
+                cv.put(x, y, dc, cov)
 
-    # ---------- 2) rehaut minute ticks + function labels
+    # ---------- 2) rehaut minute track + function labels
     for k in range(1, 60):
-        if k % 30 == 0:
-            continue
-        ang = k * 6.0
         if k % 5 == 0:
-            arc_bar(cv, ang, 122.0, 129.6, 1.0, (200, 204, 210), 0.92)
+            arc_bar(cv, k * 6.0, 120.2, 124.8, 0.95, (204, 208, 218), 0.92)
         else:
-            arc_bar(cv, ang, 125.0, 129.6, 0.62, (188, 192, 198), 0.72)
-    lab = (208, 211, 216)
-    for (s, a, r) in [("C", -20.0, 123.5), ("TIME", 17.5, 122.5), ("M", 30.5, 123.5), ("H", 40.0, 122.0),
-                      ("L", -33.0, 123.5), ("R", -41.5, 123.0),
-                      ("OFF", -136.0, 122.0), ("ON", -159.0, 121.5), ("NO", 162.5, 121.5), ("YES", 137.5, 122.0)]:
-        arc_text(cv, s, a, r, 1, lab, FONT3, gap_px=2.0)
+            arc_bar(cv, k * 6.0, 122.4, 124.8, 0.52, (158, 164, 178), 0.72)
+    for (s, a, r, cap) in [("C", -21.0, 117.6, 4.2), ("TIME", 17.0, 117.4, 3.6), ("M", 30.0, 117.6, 4.0),
+                           ("H", 40.0, 117.6, 4.0), ("L", -33.0, 117.6, 4.0), ("R", -42.0, 117.6, 4.0),
+                           ("OFF", -137.0, 117.4, 3.6), ("ON", -158.0, 117.4, 3.6),
+                           ("NO", 161.0, 117.4, 3.6), ("YES", 138.0, 117.4, 3.6)]:
+        sf_arc(cv, s, a, r, cap, 0.50, (194, 198, 208), gap=1.3)
 
     # ---------- 3) 12 o'clock 24-hour subdial
     x, y = P24
-    cv.ring(x, y, 35.2, 36.2, (156, 128, 62), 0.95)
-    cv.ring(x, y, 30.0, 35.2, lambda dx, dy, d: mix((210, 36, 44), (146, 18, 26), (d - 30.0) / 5.2))
-    cv.ring(x, y, 29.3, 30.4, (90, 16, 22), 0.95)
-    cv.disc(x, y, 29.6, lambda dx, dy, d: mix((84, 88, 102), (26, 28, 36), clamp(d / 29.6, 0.0, 1.0)))
-    for k in range(12):
-        if k in (0, 6):
+    R = 35.0
+    cv.ring(x, y, R - 1.0, R, gold_col)
+    cv.ring(x, y, R - 6.1, R - 1.0, lambda dx, dy, d: red_col(dx, dy, d, R - 6.1, R - 1.0))
+    cv.ring(x, y, R - 6.8, R - 6.1, gold_col)
+    ri = R - 6.9
+    cv.disc(x, y, ri, lambda dx, dy, d: scalec(
+        mix((16, 18, 28), (74, 80, 102), clamp(0.5 - (dx * 0.55 + dy * 0.8) / (2 * ri) * 0.72, 0, 1)),
+        0.94 + 0.10 * (math.sin(dx * 2.4) * 0.5 + 0.5)))
+    for k in range(24):
+        if k % 12 == 0:
             continue
-        if k % 3 == 0:
-            arc_bar(cv, k * 30.0, 23.0, 28.4, 1.0, (232, 234, 238), 0.95)
+        if k % 6 == 0:
+            arc_bar(cv, k * 15.0, 22.0, 27.2, 0.80, (228, 232, 240), 0.95)
+        elif k % 3 == 0:
+            arc_bar(cv, k * 15.0, 23.6, 27.2, 0.58, (208, 212, 222), 0.88)
         else:
-            arc_bar(cv, k * 30.0, 24.0, 28.4, 0.65, (214, 216, 220), 0.85)
-    text3(cv, x, y - 18.5, "24", 1, (238, 240, 243), gap=2)
-    text3(cv, x, y + 20.5, "12", 2, (234, 236, 240))
+            arc_bar(cv, k * 15.0, 25.0, 27.2, 0.42, (176, 182, 194), 0.72)
+    sf_text(cv, x, y - 17.8, "24", 5.0, 0.70, (236, 239, 244), gap=0.9)
+    sf_text(cv, x, y + 18.2, "12", 5.2, 0.72, (234, 237, 242), gap=0.9)
 
-    # ---------- 4) 8 o'clock world-time subdial (weekday / LMH ring, globe, LAT./STD/DST)
+    # ---------- 4) 8 o'clock world-time subdial (weekday/LMH ring, globe, labels)
     x, y = PWT
-    cv.ring(x, y, 39.2, 40.2, (156, 128, 62), 0.95)
-    cv.ring(x, y, 30.6, 39.2, lambda dx, dy, d: mix((212, 36, 44), (148, 20, 28), (d - 30.6) / 8.6))
-    cv.ring(x, y, 29.8, 30.8, (70, 14, 18), 0.95)
-    cv.disc(x, y, 30.2, lambda dx, dy, d: mix((46, 50, 60), (14, 16, 22), clamp(d / 30.2, 0.0, 1.0)))
-    globe(cv, x - 6.0, y + 4.0, 22.0)
-    arc_text(cv, "SMTWTFS", -8.0, 34.9, 1, (240, 240, 240), FONT3, gap_px=2.8, ocx=x, ocy=y)
-    arc_text(cv, "LMH", -115.0, 34.9, 1, (240, 240, 240), FONT3, gap_px=4.0, ocx=x, ocy=y)
-    text5(cv, x, y - 20.0, "N", 1, (240, 242, 244))
-    text3(cv, x + 16.0, y - 10.5, "LAT.", 1, (226, 230, 234))
-    text3(cv, x - 18.0, y + 15.0, "PM", 1, (216, 220, 226))
-    text3(cv, x - 1.0, y + 24.0, "AT", 1, (216, 220, 226))
-    text3(cv, x + 13.0, y + 14.5, "STD", 1, (216, 220, 226))
-    text3(cv, x + 20.5, y + 5.5, "DST", 1, (216, 220, 226))
+    R = 35.0
+    cv.ring(x, y, R - 1.0, R, gold_col)
+    cv.ring(x, y, R - 7.4, R - 1.0, lambda dx, dy, d: red_col(dx, dy, d, R - 7.4, R - 1.0))
+    cv.ring(x, y, R - 8.1, R - 7.4, gold_col)
+    ri = R - 8.2
+    cv.disc(x, y, ri, lambda dx, dy, d: scalec(
+        mix((10, 14, 24), (58, 66, 86), clamp(0.5 - (dx * 0.55 + dy * 0.8) / (2 * ri) * 0.75, 0, 1)),
+        1.0 + 0.012 * math.sin(d * 2.1)))
+    globe(cv, x - 5.0, y + 3.2, 17.8)
+    sf_arc(cv, "SMTWTFS", -33.5, 31.4, 4.15, 0.80, (242, 243, 242), gap=2.40, ocx=x, ocy=y)
+    sf_arc(cv, "LMH", -138.0, 31.4, 4.15, 0.80, (242, 243, 242), gap=3.4, bottom=True, ocx=x, ocy=y)
+    sf_text(cv, x, y - 21.0, "N", 4.4, 0.66, (238, 240, 244))
+    sf_text(cv, x + 14.2, y - 8.2, "LAT.", 3.4, 0.50, (224, 228, 234), gap=0.7)
+    sf_text(cv, x - 16.6, y + 12.4, "PM", 3.4, 0.50, (214, 218, 226), gap=0.7)
+    sf_text(cv, x - 2.2, y + 21.6, "AT", 3.4, 0.50, (214, 218, 226), gap=0.7)
+    sf_text(cv, x + 9.4, y + 13.6, "STD", 3.0, 0.46, (208, 212, 222), gap=0.6)
+    sf_text(cv, x + 16.0, y + 4.6, "DST", 3.0, 0.46, (208, 212, 222), gap=0.6)
 
     # ---------- 5) 6 o'clock world-time 12h subdial
     x, y = P6
-    cv.ring(x, y, 39.2, 40.2, (156, 128, 62), 0.95)
-    cv.ring(x, y, 31.6, 39.2, lambda dx, dy, d: mix((212, 36, 44), (148, 20, 28), (d - 31.6) / 7.6))
-    cv.ring(x, y, 30.4, 31.6, (176, 154, 66), 0.95)
-    cv.disc(x, y, 30.4, lambda dx, dy, d: (
-        lambda base, red, t: mix(base, red, t))(
-        mix((58, 58, 70), (26, 26, 34), clamp((dy + 30.0) / 60.0, 0.0, 1.0)),
-        mix((64, 28, 32), (106, 44, 46), clamp(d / 30.0, 0.0, 1.0)),
-        clamp((dy + 4.0) / 22.0, 0.0, 1.0) * clamp(d / 24.0, 0.0, 1.0)))
-    for k in range(12):
-        if k in (0, 6):
+    R = 37.5
+    cv.ring(x, y, R - 1.0, R, gold_col)
+    cv.ring(x, y, R - 6.5, R - 1.0, lambda dx, dy, d: red_col(dx, dy, d, R - 6.5, R - 1.0))
+    cv.ring(x, y, R - 7.4, R - 6.5, gold_col)
+    ri = R - 7.5
+    cv.disc(x, y, ri, lambda dx, dy, d: scalec(
+        scalec(mix((44, 18, 26), (132, 64, 74),
+                   clamp(0.5 - (dx * 0.55 + dy * 0.82) / (2 * ri) * 0.80, 0, 1)),
+               0.94 + 0.10 * (math.sin(dx * 2.3 + 0.8 * math.sin(dy * 0.2)) * 0.5 + 0.5)),
+        1.0 + 0.055 * math.sin(d * 2.7)))
+    for k in range(60):
+        if k % 30 == 0:
             continue
-        if k % 3 == 0:
-            arc_bar(cv, k * 30.0, 23.5, 28.8, 1.0, (232, 234, 238), 0.95)
+        if k % 15 == 0:
+            arc_bar(cv, k * 6.0, 19.2, 26.8, 0.80, (232, 235, 242), 0.95)
+        elif k % 5 == 0:
+            arc_bar(cv, k * 6.0, 22.0, 26.8, 0.52, (210, 214, 224), 0.82)
         else:
-            arc_bar(cv, k * 30.0, 24.5, 28.8, 0.65, (214, 216, 220), 0.85)
-    text3(cv, x, y - 20.0, "12", 2, (236, 238, 242))
-    text3(cv, x, y + 20.0, "6", 2, (236, 238, 242))
+            arc_bar(cv, k * 6.0, 24.2, 26.8, 0.30, (176, 166, 176), 0.55)
+    sf_text(cv, x, y - 18.6, "12", 5.4, 0.74, (236, 239, 244), gap=0.9)
+    sf_text(cv, x, y + 18.8, "6", 5.6, 0.78, (236, 239, 244))
 
-    # P/A (world-time AM/PM) between the 8 and 6 o'clock subdials
-    text3(cv, 134.0, 228.0, "P", 2, (208, 211, 216))
-    text3(cv, 150.0, 228.0, "A", 2, (208, 211, 216))
+    # P / A (world-time AM/PM) between the 8 and 6 o'clock subdials
+    sf_text(cv, 134.5, 229.5, "P", 5.4, 0.76, (206, 209, 216), shadow=(10, 12, 18))
+    sf_text(cv, 148.5, 229.5, "A", 5.4, 0.76, (206, 209, 216), shadow=(10, 12, 18))
 
-    # ---------- 6) hour markers: red frame + white lume bar
-    mrg_marker(cv, 0.0, 78.0, 121.8, off=7.6)
+    # ---------- 6) hour markers: tapered red frame + white lume inlay
+    mrg_marker(cv, 0.0, 94.0, 120.0, off=6.5)
     for h in range(1, 12):
         if h in (3, 8):
             continue
-        r0 = 78.0
+        r0, r1 = 82.0, 120.0
         if h == 6:
-            r0 = 104.0
-        elif h == 5:
+            r0 = 111.0
+        elif h == 5 or h == 7:
             r0 = 88.0
         elif h == 9:
-            r0 = 111.0
+            r0, r1 = 102.0, 119.0
         elif h == 4:
-            r0 = 106.0
-        mrg_marker(cv, h * 30.0, r0, 121.8)
+            r0 = 104.0
+        elif h == 2 or h == 10:
+            r0 = 84.0
+        mrg_marker(cv, h * 30.0, r0, r1)
 
-    # ---------- 7a) 3 o'clock red-framed LCD (weekday / NYC / CHI) ----------
+    # ---------- 7a) 3 o'clock red-framed LCD (weekday / NYC / CHI)
     lx, ly = PLCD
-    for y in range(int(ly - 32), int(ly + 33)):
+    HX, HY = 18.0, 27.0
+    for y in range(int(ly - 29), int(ly + 30)):
         for x in range(int(lx - 20), int(lx + 21)):
             dx = x + 0.5 - lx
             dy = y + 0.5 - ly
-            so = rrect_wh_sdf(dx, dy, 18.5, 30.5, 5.0)
+            so = rrect_wh_sdf(dx, dy, HX, HY, 4.6)
             if so > 0.5:
                 continue
-            cvo = clamp(0.5 - so, 0.0, 1.0)
-            if so > -1.6:
-                cv.put(x, y, (40, 8, 12), cvo)
-                continue
-            s1 = rrect_wh_sdf(dx, dy, 17.0, 29.0, 4.2)
-            if s1 > -0.4:
-                c = mix((216, 40, 48), (140, 18, 26), clamp((dy + 30.0) / 60.0, 0.0, 1.0))
-                cv.put(x, y, c, cvo)
-                continue
-            si = rrect_wh_sdf(dx, dy, 13.4, 25.4, 2.6)
-            if si < 0.4:
-                c = mix((10, 15, 13), (24, 32, 27), clamp((dy + 26.0) / 52.0, 0.0, 1.0))
-                cv.put(x, y, c, cvo)
+            cov = clamp(0.5 - so, 0.0, 1.0)
+            if so > -1.5:
+                c = mix((54, 12, 16), (18, 4, 8), clamp(0.5 - (dx * 0.5 + dy * 0.86) / 30.0, 0, 1))
+            else:
+                sr = rrect_wh_sdf(dx, dy, HX - 1.5, HY - 1.5, 3.8)
+                if sr > -0.35:
+                    lt = clamp(0.5 - (dx * 0.5 + dy * 0.86) / 30.0, 0.0, 1.0)
+                    c = mix((118, 14, 22), (226, 66, 60), lt)
+                    if sr > -1.1:
+                        c = mix(c, (250, 150, 130), 0.35 * lt)
+                    elif sr < -4.0:
+                        c = scalec(c, 0.70)
+                else:
+                    sl = rrect_wh_sdf(dx, dy, HX - 6.3, HY - 6.3, 2.6)
+                    if sl > -0.85:
+                        c = mix((176, 172, 166), (224, 220, 212),
+                                clamp(0.5 - (dx * 0.5 + dy * 0.86) / 26.0, 0, 1))
+                    else:
+                        sw = rrect_wh_sdf(dx, dy, HX - 7.3, HY - 7.3, 2.1)
+                        if sw < 0.35:
+                            c = mix((8, 11, 9), (22, 28, 24), clamp((dy + 22.0) / 44.0, 0.0, 1.0))
+                        else:
+                            c = (14, 16, 14)
+            cv.put(x, y, c, cov)
+    for yy in (ly - 11.2, ly + 1.6):
+        cv.capsule(lx - 8.2, yy, lx + 8.2, yy, 0.34, 0.34, (142, 154, 146), 0.80)
     wd = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"][wday % 7] if valid else "---"
-    text5(cv, lx, ly - 16.0, wd, 1, (110, 138, 120), gap=1)
-    text3(cv, lx, ly, "NYC", 2, (230, 240, 232), gap=2, shadow=(6, 10, 8))
-    text3(cv, lx, ly + 15.0, "CHI", 2, (230, 240, 232), gap=2, shadow=(6, 10, 8))
+    sf_text(cv, lx, ly - 16.8, wd, 3.7, 0.52, (152, 178, 162), gap=0.9)
+    sf_text(cv, lx, ly - 5.2, "NYC", 6.0, 0.82, (232, 242, 236), gap=1.25, shadow=(2, 4, 3))
+    sf_text(cv, lx, ly + 8.6, "CHI", 6.0, 0.82, (232, 242, 236), gap=1.25, shadow=(2, 4, 3))
 
-    # ---------- 7b) 4 o'clock diamond date window (black face, white day) ----------
+    # ---------- 7b) 4 o'clock diamond date window (chamfered frame, black glass, bold digit)
     dx0, dy0 = PDATE
-    for y in range(int(dy0 - 22), int(dy0 + 23)):
-        for x in range(int(dx0 - 22), int(dx0 + 23)):
+    for y in range(int(dy0 - 23), int(dy0 + 24)):
+        for x in range(int(dx0 - 23), int(dx0 + 24)):
             dx = x + 0.5 - dx0
             dy = y + 0.5 - dy0
             a = abs(dx) + abs(dy)
-            if a > 20.5:
+            if a > 22.2:
                 continue
-            cov = clamp(0.5 - (a - 20.0) * 0.70710678, 0.0, 1.0)
-            if a > 17.6:
-                c = mix((62, 66, 74), (26, 28, 32), clamp((a - 17.6) / 2.4, 0.0, 1.0))
+            cov = clamp(0.5 - (a - 21.8) * 0.70710678, 0.0, 1.0)
+            if a > 18.5:
+                e = (a - 18.5) / 3.3
+                lt = clamp(0.5 - (dx * 0.55 + dy * 0.83) / 30.0, 0.0, 1.0)
+                c = mix((54, 58, 66), (198, 202, 208), lt)
+                c = scalec(c, 0.80 + 0.30 * math.sin(math.pi * e))
+                if e > 0.86:
+                    c = (36, 38, 44)
+                elif e < 0.16:
+                    c = scalec(c, 0.55)
             else:
-                c = mix((22, 25, 29), (8, 9, 12), clamp(a / 17.6, 0.0, 1.0))
+                lt = clamp(0.5 - (dx + dy) / 34.0, 0.0, 1.0)
+                c = mix((8, 9, 13), (36, 40, 48), lt * 0.75 + 0.25 * (1.0 - a / 18.5))
+                gl = clamp(1.0 - abs((dx * 0.7 + dy * 0.7) + 8.0) / 4.5, 0.0, 1.0)
+                c = addc(c, 46 * gl * gl, 50 * gl * gl, 56 * gl * gl)
             cv.put(x, y, c, cov)
     if valid and 1 <= day <= 31:
         dtxt = f"{day}" if day < 10 else f"{day:02d}"
     else:
         dtxt = "--"
-    text5(cv, dx0, dy0, dtxt, 2, (236, 238, 242), gap=1)
+    if len(dtxt) == 1:
+        sf_text(cv, dx0, dy0, dtxt, 16.5, 1.55, (240, 242, 245), shadow=(8, 10, 14))
+    else:
+        sf_text(cv, dx0, dy0, dtxt, 11.0, 1.05, (240, 242, 245), gap=0.45, shadow=(8, 10, 14))
 
     # ---------- 8) brand lettering
-    text5(cv, 232.0, 175.5, "MR-G", 2, (208, 34, 42), gap=2, shadow=(14, 12, 16))
-    text3(cv, 232.0, 190.5, "CASIO", 2, (230, 232, 236), gap=2, shadow=(10, 10, 14))
+    sf_text(cv, 231.0, 172.5, "MR-G", 10.8, 1.42, (212, 36, 44), gap=1.5,
+            shadow=(60, 8, 12), hi=(250, 104, 90))
+    sf_text(cv, 231.0, 187.5, "CASIO", 6.0, 0.96, (232, 235, 238), gap=1.9, shadow=(10, 10, 16))
 
     # ---------- 9) bezel: 4 Phillips screws, G-SHOCK / MR-G engravings
-    for k in range(4):
-        ang = 45.0 + k * 90.0
-        sx, sy = polar(ang, 155.0)
-        cv.disc(sx, sy, 10.0, (22, 24, 28))
-        cv.disc(sx, sy, 8.7, lambda dx, dy, d: mix((178, 183, 188), (74, 78, 84),
-                                                    clamp((dx * 0.5 + dy * 0.86) / 16.0 + 0.5, 0.0, 1.0)))
-        cv.disc(sx + 0.4, sy + 0.4, 7.4, lambda dx, dy, d: mix((162, 167, 172), (88, 92, 98),
-                                                               clamp((dx * 0.5 + dy * 0.86) / 14.0 + 0.5, 0.0, 1.0)))
-        a = math.radians(ang + 45.0)
-        ux, uy = math.cos(a), math.sin(a)
-        cv.capsule(sx - ux * 6.2, sy - uy * 6.2, sx + ux * 6.2, sy + uy * 6.2, 1.8, 1.8, (46, 48, 52))
-        cv.capsule(sx - ux * 6.0 + 0.6, sy - uy * 6.0 + 0.6, sx + ux * 6.0 + 0.6, sy + uy * 6.0 + 0.6, 0.6, 0.6,
-                   (132, 136, 142), 0.5)
-    arc_text(cv, "G-SHOCK", 0.0, 150.0, 3, (218, 222, 226), FONT5, gap_px=3, shadow=(26, 28, 32))
-    text5(cv, 180.0, 331.0, "MR-G", 3, (212, 216, 220), gap=7, shadow=(26, 28, 32))
+    for ang in (32.0, 148.0, 212.0, 328.0):
+        sx, sy = polar(ang, 145.5)
+        screw(cv, sx, sy, ang)
+    sf_arc(cv, "G-SHOCK", 0.0, 144.0, 12.4, 1.32, (184, 188, 194), gap=3.6,
+           shadow=(26, 28, 32), hi=(232, 235, 238))
+    sf_arc(cv, "MR-G", 180.0, 145.0, 12.4, 1.32, (184, 188, 194), gap=6.0, bottom=True,
+           shadow=(26, 28, 32), hi=(232, 235, 238))
+
+    # ---------- 10) crystal glare (very soft)
+    for y in range(0, H):
+        dy = y + 0.5 - CY
+        for x in range(0, W):
+            dx = x + 0.5 - CX
+            d = math.hypot(dx, dy)
+            if d > MRG_CRY - 0.5:
+                continue
+            s = dx * 0.68 + dy * 0.73
+            b1 = clamp(1.0 - abs(s + 42.0) / 40.0, 0.0, 1.0)
+            b2 = clamp(1.0 - abs(s - 54.0) / 15.0, 0.0, 1.0)
+            al = (0.065 * b1 * b1 + 0.034 * b2 * b2) * clamp(MRG_CRY - d, 0.0, 1.0)
+            if al > 0.004:
+                cv.put(x, y, (186, 202, 224), al)
+
+
+def mrg_sword(cv, ang, back, tip, hw_base, hw_mid, lume_end, lw0, lw1, lume_start=7.0):
+    """Faceted sword hand: u along the hand (0 = hub), v across it; lit from upper-left."""
+    a = math.radians(ang)
+    ux, uy = math.sin(a), -math.cos(a)
+    vx, vy = math.cos(a), math.sin(a)
+    lit_dot = vx * (-0.6) + vy * (-0.8)
+
+    def hw(u):
+        if u < -back or u > tip:
+            return -1.0
+        if u < 0.0:
+            return 0.9 + (hw_base - 0.9) * clamp((u + back) / back, 0.0, 1.0)
+        sh = tip * 0.62
+        if u <= sh:
+            return hw_base + (hw_mid - hw_base) * clamp(u / sh, 0.0, 1.0)
+        return hw_mid * max(0.0, (tip - u) / (tip - sh)) ** 0.82
+
+    def lw(u):
+        if u < lume_start or u > lume_end:
+            return 0.0
+        t = clamp((u - lume_start) / (lume_end - lume_start), 0.0, 1.0)
+        return lw0 + (lw1 - lw0) * t
+
+    px0, py0 = CX + ux * (-back), CY + uy * (-back)
+    px1, py1 = CX + ux * tip, CY + uy * tip
+    m = hw_base + 3.0
+    x0 = int(min(px0, px1) - m)
+    x1 = int(max(px0, px1) + m)
+    y0 = int(min(py0, py1) - m)
+    y1 = int(max(py0, py1) + m)
+    for y in range(y0, y1 + 1):
+        for x in range(x0, x1 + 1):
+            px = x + 0.5 - CX
+            py = y + 0.5 - CY
+            u = px * ux + py * uy
+            if u < -back - 0.5 or u > tip + 0.5:
+                continue
+            v = px * vx + py * vy
+            w = hw(u)
+            if w <= 0.0 or abs(v) > w + 0.9:
+                continue
+            cov = clamp(w - abs(v) + 0.5, 0.0, 1.0)
+            fac = clamp(0.5 + 0.5 * (1.0 if v >= 0.0 else -1.0) * lit_dot, 0.0, 1.0)
+            wl = lw(u)
+            av = abs(v)
+            if wl > 0.4 and av <= wl + 0.75:
+                if av > wl - 0.45:
+                    c = (86, 92, 102)
+                else:
+                    c = mix((212, 216, 214), (250, 251, 249), fac)
+                    c = addc(c, 0, 0, 0)
+            else:
+                c = mix((98, 104, 116), (240, 243, 247), fac)
+                if w - av < 0.85:
+                    c = mix(c, (250, 252, 254), 0.25 + 0.45 * fac)
+            cv.put(x, y, c, cov)
+
+
+def mrg_sec(cv, ang, back, tip):
+    pb = polar(ang, -back)
+    pt = polar(ang, tip)
+    cv.capsule(pb[0] + 0.7, pb[1] + 0.9, pt[0] + 0.7, pt[1] + 0.9, 0.9, 0.4, (6, 8, 12), 0.40)
+    cv.capsule(pb[0], pb[1], pt[0], pt[1], 0.90, 0.30, (212, 40, 44))
+    a = math.radians(ang)
+    ux, uy = math.sin(a), -math.cos(a)
+    vx, vy = math.cos(a), math.sin(a)
+    pc = polar(ang, -back * 0.55)
+    pts = [(pc[0] + ux * 5.0, pc[1] + uy * 5.0), (pc[0] + vx * 2.5, pc[1] + vy * 2.5),
+           (pc[0] - ux * 5.0, pc[1] - uy * 5.0), (pc[0] - vx * 2.5, pc[1] - vy * 2.5)]
+    cv.poly(pts, (210, 38, 42))
+    cv.capsule(pc[0] + ux * 4.0, pc[1] + uy * 4.0, pc[0] - ux * 4.0, pc[1] - uy * 4.0, 0.55, 0.55,
+               (246, 112, 96), 0.80)
+    # bright edge on the needle near the hub
+    cv.capsule(polar(ang, 4.0)[0], polar(ang, 4.0)[1], polar(ang, 40.0)[0], polar(ang, 40.0)[1],
+               0.28, 0.20, (250, 150, 130), 0.75)
 
 
 # ---------------- dynamic hands ----------------
@@ -1034,23 +1468,43 @@ def draw_hands(cv, style, hh, mm, ss, valid):
         cv.disc(CX, CY, 5.2, (200, 208, 212))
         cv.disc(CX, CY, 2.2, (120, 128, 132))
     elif style == 4:
-        # MR-G: subdial hands first, then sword hands with red inlay
+        # MR-G: subdial hands first, then faceted sword hands with white lume, red seconds
         a24 = ((hh % 24) + mm / 60.0) / 24.0 * 360.0
-        sub_hand(cv, P24[0], P24[1], a24, 24.0, 5.0, 1.7, 0.6, (234, 236, 240))
         wh = (hh - 13) % 24  # world time = NYC (UTC-5) from local UTC+8
         awh = ((wh % 12) + (mm + ss / 60.0) / 60.0) * 30.0
         awm = (mm + ss / 60.0) * 6.0
-        sub_hand(cv, PWT[0], PWT[1], awm, 24.5, 5.0, 1.1, 0.45, (234, 236, 240))
-        sub_hand(cv, PWT[0], PWT[1], awh, 15.5, 4.0, 1.6, 0.6, MRG_RED)
-        sub_hand(cv, P6[0], P6[1], awh, 25.5, 5.0, 1.7, 0.6, (234, 236, 240))
+
+        def subh(sx, sy, ang, back, tip, w0, w1, col):
+            a2 = math.radians(ang)
+            dx2, dy2 = math.sin(a2), -math.cos(a2)
+            cv.capsule(sx - dx2 * back + 0.6, sy - dy2 * back + 0.8, sx + dx2 * tip + 0.6, sy + dy2 * tip + 0.8,
+                       w0, w1, (6, 8, 12), 0.45)
+            cv.capsule(sx - dx2 * back, sy - dy2 * back, sx + dx2 * tip, sy + dy2 * tip, w0, w1, col)
+
+        subh(P24[0], P24[1], a24, 4.0, 20.5, 1.15, 0.42, (234, 236, 240))
+        subh(PWT[0], PWT[1], 0.0, 4.0, 19.5, 0.95, 0.36, (230, 233, 238))
+        subh(PWT[0], PWT[1], awh, 3.6, 12.5, 1.35, 0.50, (216, 44, 48))
+        subh(P6[0], P6[1], awm, 4.0, 20.5, 1.05, 0.40, (232, 234, 238))
+        subh(P6[0], P6[1], awh, 3.6, 13.0, 1.25, 0.48, (226, 206, 166))
         for (sx, sy) in (P24, PWT, P6):
-            cv.disc(sx, sy, 2.7, (198, 202, 206))
-            cv.disc(sx, sy, 1.2, (54, 58, 64))
-        hand(cv, ah, 14.0, 66.0, 5.4, 2.2, MRG_STEEL, MRG_RED, 1.7, 6.0, 56.0)
-        hand(cv, am, 17.0, 108.0, 4.2, 1.7, MRG_STEEL, MRG_RED, 1.3, 6.0, 98.0)
-        hand(cv, asec, 26.0, 110.0, 0.8, 0.8, MRG_RED)
-        cv.disc(CX, CY, 5.6, MRG_STEEL)
-        cv.disc(CX, CY, 2.6, MRG_RED)
+            cv.disc(sx + 0.5, sy + 0.6, 2.9, (8, 10, 14), 0.55)
+            cv.disc(sx, sy, 2.7, lambda dx, dy, d: mix((238, 241, 245), (118, 124, 134),
+                                                       clamp(0.5 - (dx * 0.5 + dy * 0.8) / 5.4, 0.0, 1.0)))
+            cv.disc(sx, sy, 1.1, (42, 46, 52))
+        cv.capsule(polar(ah, -10.0)[0] + 1.2, polar(ah, -10.0)[1] + 1.6, polar(ah, 58.0)[0] + 1.2,
+                   polar(ah, 58.0)[1] + 1.6, 4.4, 1.8, (4, 6, 10), 0.40)
+        cv.capsule(polar(am, -12.0)[0] + 1.2, polar(am, -12.0)[1] + 1.6, polar(am, 101.0)[0] + 1.2,
+                   polar(am, 101.0)[1] + 1.6, 3.4, 1.2, (4, 6, 10), 0.40)
+        mrg_sword(cv, ah, 13.0, 62.0, 5.9, 5.0, 51.0, 1.85, 1.15, 8.0)
+        mrg_sword(cv, am, 16.0, 108.0, 4.8, 4.2, 98.0, 1.55, 0.95, 9.0)
+        mrg_sec(cv, asec, 26.0, 111.0)
+        cv.disc(CX + 0.6, CY + 0.8, 6.6, (8, 10, 14), 0.45)
+        cv.disc(CX, CY, 6.2, lambda dx, dy, d: mix((238, 241, 245), (116, 122, 132),
+                                                   clamp(0.5 - (dx * 0.5 + dy * 0.8) / 12.4, 0.0, 1.0)))
+        cv.ring(CX, CY, 4.1, 4.9, (50, 54, 62))
+        cv.disc(CX, CY, 3.8, lambda dx, dy, d: mix((216, 220, 224), (138, 144, 154),
+                                                   clamp(0.5 - (dx * 0.5 + dy * 0.8) / 7.6, 0.0, 1.0)))
+        cv.disc(CX, CY, 1.5, (40, 44, 50))
     else:
         steel, lume2, lsec = (222, 228, 231), (204, 226, 244), (236, 240, 242)
         hand(cv, ah, 17.0, 78.0, 4.6, 4.6, steel, lume2, 2.0, 4.0, 66.0)
