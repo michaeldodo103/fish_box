@@ -1,3 +1,4 @@
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -7,6 +8,7 @@
 #include "bsp_lcd.h"
 #include "bsp_pins.h"
 #include "bsp_touch.h"
+#include "gesture.h"
 #include "tank_assets.h"
 #include "tank_render.h"
 #include "tank_scene.h"
@@ -207,42 +209,104 @@ static void trec_push(int64_t now_ms, const uint8_t b[6])
     }
 }
 
+/* ---------- M3.13 触摸手势：事件动作分发（真实触摸与 gesture sim 共用） ---------- */
+static gesture_t s_gest;
+static bool s_gest_inited;
+static volatile bool s_touch_down;
+
+static void on_gesture_event(gesture_event_t ev, float x, float y, int64_t dur_ms)
+{
+    switch (ev) {
+    case GEST_TAP: {
+        int n = ts_feed(x, y, 3);
+        ts_touch_release(x, y, 0);
+        ESP_LOGI(TAG, "TOUCH tap %lldms -> feed %d at x=%.0f y=%.0f", (long long)dur_ms, n, x, y);
+        break;
+    }
+    case GEST_DOUBLE_TAP:
+        ts_scare(x, y);
+        ts_touch_release(x, y, 4);
+        ESP_LOGI(TAG, "TOUCH double-tap %lldms -> scare at x=%.0f y=%.0f", (long long)dur_ms, x, y);
+        break;
+    case GEST_LONG_PRESS:
+        ts_set_paused(!ts_is_paused());
+        ts_touch_release(x, y, 2);
+        ESP_LOGI(TAG, "TOUCH long press %lldms -> %s", (long long)dur_ms, ts_is_paused() ? "paused" : "resumed");
+        break;
+    case GEST_SWIPE_LEFT:
+        ts_bg_step(1);
+        ts_touch_release(x, y, 1);
+        ESP_LOGI(TAG, "TOUCH swipe LEFT %lldms -> bg next (at x=%.0f y=%.0f)", (long long)dur_ms, x, y);
+        break;
+    case GEST_SWIPE_RIGHT:
+        ts_bg_step(-1);
+        ts_touch_release(x, y, 1);
+        ESP_LOGI(TAG, "TOUCH swipe RIGHT %lldms -> bg prev (at x=%.0f y=%.0f)", (long long)dur_ms, x, y);
+        break;
+    case GEST_SWIPE_UP:
+        ts_touch_release(x, y, -1);
+        ESP_LOGI(TAG, "TOUCH swipe UP %lldms -> content next (pending M3.14)", (long long)dur_ms);
+        break;
+    case GEST_SWIPE_DOWN:
+        ts_touch_release(x, y, -1);
+        ESP_LOGI(TAG, "TOUCH swipe DOWN %lldms -> content prev (pending M3.14)", (long long)dur_ms);
+        break;
+    default:
+        break;
+    }
+}
+
 static void touch_poll(void)
 {
     if (!bsp_touch_is_ready()) {
+        s_touch_down = false;
         return;
     }
-    uint8_t b[7] = {0}; /* 原始帧 0x01..0x07（trec_push 只用前 6 字节） */
+    if (!s_gest_inited) {
+        gesture_init(&s_gest, NULL);
+        s_gest_inited = true;
+    }
     bsp_touch_point_t pt;
     static int s_read_errs;
     static bool x_fallback;
+    static bool fb_applied;
     if (bsp_touch_read(&pt) != ESP_OK) {
         /* 连续约 1s 读失败（触摸芯片进入待机/总线异常）：释放设备句柄，
          * 交给主循环低频重探测；芯片被摸醒后自动重新初始化接管 */
         if (++s_read_errs >= 25) {
             s_read_errs = 0;
             bsp_touch_release();
+            s_touch_down = false;
             ts_touch_release(0.0f, 0.0f, -1); /* 取消触点反馈 */
+            gesture_reset(&s_gest);
             ESP_LOGW(TAG, "touch lost (read failed) -> re-probe");
         }
         return;
     }
     s_read_errs = 0;
     bool pressed = pt.pressed;
+    s_touch_down = pressed;
     uint16_t x = pt.x;
     uint16_t y = pt.y;
-    /* X 通道失效兜底：当前 CST820 的 X 恒报 1（0x03=0x00, 0x04=0x01），Y 正常。
-     * x<=2 不可能是真实触点（有效触摸区间约 22..237），此时把触点 X 压到圆屏中线 180，
-     * 光环/撒食/惊鱼仍按 Y 方向可用；日后读到有效 X 会自动退出兜底，无需重烧。 */
+    /* X 通道失效兜底：CST820 空闲后首触可能把 X 恒报 1（Y 正常）。x<=2 时把触点 X 压到
+     * 圆屏中线 180，光环/撒食/双击惊鱼/纵向操作仍可用；读到有效 X 自动退出。
+     * 兜底生效期间 dx 恒为 0，横向滑动自然无法触发（打日志提示一次）。 */
     if (pressed && x <= 2) {
         if (!x_fallback) {
             x_fallback = true;
-            ESP_LOGW(TAG, "touch X stuck at %u -> fallback to x=180", (unsigned)x);
+            ESP_LOGW(TAG, "touch X stuck at %u -> fallback to x=180 (horizontal swipe disabled)",
+                     (unsigned)x);
         }
         x = 180;
     } else if (pressed && x_fallback) {
         x_fallback = false;
         ESP_LOGI(TAG, "touch X restored x=%u (fallback off)", (unsigned)x);
+    }
+    bool fb_active = pressed && x_fallback;
+    if (fb_active != fb_applied) {
+        fb_applied = fb_active;
+        gesture_reset(&s_gest); /* 兜底切换可能造成 x 跳变，取消当前手势 */
+        ts_touch_release(0.0f, 0.0f, -1);
     }
     if (pressed) {
         ts_touch_press((float)x, (float)y); /* 触点光环跟随手指 */
@@ -251,10 +315,9 @@ static void touch_poll(void)
     int64_t now_ms = esp_timer_get_time() / 1000;
     static bool prev = false;
     static uint16_t lx, ly;
-    static int64_t last_log_ms;
     static int64_t last_rec_ms = -1000;
     static int64_t press_ms;
-    static float moved;
+    uint8_t b[7] = {0}; /* 原始帧 0x01..0x07（trec_push 只用前 6 字节） */
 
     /* 记录：按下期间 变化即记 / 每 100ms 记一次；抬起瞬间记一次（原始帧 0x01..0x06 供 tdump 对照） */
     if ((pressed && (!prev || now_ms - last_rec_ms >= 100 || x != lx || y != ly)) || (!pressed && prev)) {
@@ -264,44 +327,107 @@ static void touch_poll(void)
         trec_push(now_ms, b);
         last_rec_ms = now_ms;
     }
-
+    if (pressed && !prev) {
+        press_ms = now_ms;
+    }
+    gesture_event_t ev = gesture_feed(&s_gest, pressed, (float)x, (float)y, now_ms);
+    if (ev != GEST_NONE) {
+        on_gesture_event(ev, (float)x, (float)y, now_ms - press_ms);
+    }
     if (pressed) {
-        if (!prev) {
-            ESP_LOGI(TAG, "TOUCH press x=%u y=%u gesture=0x%02X", x, y, b[0]);
-            last_log_ms = now_ms;
-            press_ms = now_ms;
-            moved = 0.0f;
-        } else {
-            moved += (float)(abs((int)x - (int)lx) + abs((int)y - (int)ly));
-            if (now_ms - last_log_ms > 120 && (abs((int)x - (int)lx) > 6 || abs((int)y - (int)ly) > 6)) {
-                ESP_LOGI(TAG, "TOUCH move x=%u y=%u", x, y);
-                last_log_ms = now_ms;
-            }
-        }
         lx = x;
         ly = y;
-    } else if (prev) {
-        int64_t dur = now_ms - press_ms;
-        if (moved >= 26.0f) {
-            /* 滑动：惊鱼（冷色大波纹自触点扩散） */
-            ts_scare(lx, ly);
-            ts_touch_release((float)lx, (float)ly, 1);
-            ESP_LOGI(TAG, "TOUCH release: swipe %.0fpx %lldms -> scare at x=%u y=%u", moved,
-                     (long long)dur, lx, ly);
-        } else if (dur >= 2000) {
-            ts_set_paused(!ts_is_paused());
-            ts_touch_release((float)lx, (float)ly, 2);
-            ESP_LOGI(TAG, "TOUCH release: long press %lldms -> %s", (long long)dur,
-                     ts_is_paused() ? "paused" : "resumed");
-        } else {
-            /* 点按：在触点处撒食物，同时扩散撒食水波 */
-            int n = ts_feed(lx, ly, 3);
-            ts_touch_release((float)lx, (float)ly, 0);
-            ESP_LOGI(TAG, "TOUCH release: tap %lldms -> feed %d at x=%u y=%u", (long long)dur,
-                     n, lx, ly);
-        }
     }
     prev = pressed;
+}
+
+/* 串口 gesture 诊断：参数与合成事件注入（走同一状态机 + 动作分发） */
+void app_gesture_info(void)
+{
+    gesture_cfg_t c;
+    gesture_default_cfg(&c);
+    printf("gesture: tap_max=%dpx lock=%dpx commit=%dpx axis_ratio=%d%% long=%dms double=%dms/%dpx rearm=%dms\n",
+           c.tap_max_dist, c.lock_dist, c.commit_dist, c.axis_ratio_pct, c.long_ms, c.dbl_ms, c.dbl_dist,
+           c.rearm_ms);
+    if (s_gest_inited) {
+        printf("gesture: state down=%d locked=%d consumed=%d x=%.0f y=%.0f\n", s_gest.down ? 1 : 0,
+               s_gest.locked, s_gest.consumed ? 1 : 0, s_gest.x, s_gest.y);
+    }
+    printf("gesture: sim <tap|double|long|left|right|up|down>; real gestures -> tap/double-tap(scare)/long(pause)/left-right(bg)/up-down(content M3.14)\n");
+}
+
+void app_gesture_sim(const char *what)
+{
+    if (!what) {
+        return;
+    }
+    gesture_t g;
+    gesture_init(&g, NULL);
+    int64_t t = esp_timer_get_time() / 1000;
+    float x = 180.0f, y = 180.0f;
+    int64_t dur = 0;
+    if (strcmp(what, "tap") == 0) {
+        gesture_feed(&g, true, x, y, t);
+        dur = 120;
+        gesture_event_t ev = gesture_feed(&g, false, x, y, t + dur);
+        if (ev != GEST_NONE) {
+            on_gesture_event(ev, x, y, dur);
+        }
+    } else if (strcmp(what, "double") == 0) {
+        for (int i = 0; i < 2; i++) {
+            int64_t tp = t + i * 180;
+            gesture_feed(&g, true, x, y, tp);
+            dur = 100;
+            gesture_event_t ev = gesture_feed(&g, false, x, y, tp + dur);
+            if (ev != GEST_NONE) {
+                on_gesture_event(ev, x, y, dur);
+            }
+        }
+    } else if (strcmp(what, "long") == 0) {
+        gesture_feed(&g, true, x, y, t);
+        dur = 2100;
+        gesture_event_t ev = gesture_feed(&g, false, x, y, t + dur);
+        if (ev != GEST_NONE) {
+            on_gesture_event(ev, x, y, dur);
+        }
+    } else {
+        float dx = 0.0f, dy = 0.0f;
+        if (strcmp(what, "left") == 0) {
+            dx = -1.0f;
+        } else if (strcmp(what, "right") == 0) {
+            dx = 1.0f;
+        } else if (strcmp(what, "up") == 0) {
+            dy = -1.0f;
+        } else if (strcmp(what, "down") == 0) {
+            dy = 1.0f;
+        } else {
+            printf("gesture sim: unknown '%s' (tap|double|long|left|right|up|down)\n", what);
+            return;
+        }
+        gesture_feed(&g, true, x, y, t);
+        gesture_event_t last = GEST_NONE;
+        for (int step = 1; step <= 4; step++) {
+            float px = x + dx * 20.0f * (float)step;
+            float py = y + dy * 20.0f * (float)step;
+            int64_t ts = t + 30 * step;
+            gesture_event_t ev = gesture_feed(&g, true, px, py, ts);
+            if (ev != GEST_NONE) {
+                last = ev;
+                x = px;
+                y = py;
+                dur = 30 * step;
+                break;
+            }
+        }
+        gesture_feed(&g, false, x, y, t + dur + 20);
+        if (last != GEST_NONE) {
+            on_gesture_event(last, x, y, dur);
+            printf("gesture sim: %s -> %s (%.0f px, %lld ms)\n", what, gesture_event_name(last),
+                   (float)(dx != 0.0f ? fabsf(x - 180.0f) : fabsf(y - 180.0f)), (long long)dur);
+        } else {
+            printf("gesture sim: %s -> no event\n", what);
+        }
+    }
 }
 
 static void run_sprite_demo(int frames, const char *tag)
@@ -379,7 +505,9 @@ static void tank_task(void *arg)
             vTaskDelay(pdMS_TO_TICKS(50));
         }
 
-        if (now_ms - last_touch_ms >= 40) {
+        /* 触摸轮询：空闲 40ms；按住期间 20ms（滑动/光环跟随更跟手） */
+        int touch_iv = s_touch_down ? 20 : 40;
+        if (now_ms - last_touch_ms >= touch_iv) {
             last_touch_ms = now_ms;
             if (bsp_touch_is_ready()) {
                 touch_poll();
@@ -452,7 +580,7 @@ void app_print_info(void)
                ts_theme_count(), ts.theme, ts_theme_name(ts.theme_idx), ts_theme_bg(ts.theme_idx),
                ts.rotate_sec, ts.rotate_enabled ? "on" : "off");
     }
-    printf("input     : BOOT=IO%d ready=%d (short=feed, long=next theme); touch tap=feed swipe=scare long2s=pause\n",
+    printf("input     : BOOT=IO%d ready=%d (short=feed, long=next bg); touch tap=feed double-tap=scare left/right=bg up/down=content long2s=pause\n",
            PIN_BUTTON_BOOT, bsp_button_is_ready() ? 1 : 0);
     printf("assets    : ready=%d, count=%d (%s)\n", ta_is_ready() ? 1 : 0, ta_count(),
            ta_is_ready() ? "AQAS" : "none");

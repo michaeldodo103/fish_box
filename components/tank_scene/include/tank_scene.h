@@ -65,6 +65,8 @@ int ts_theme_find(const char *id);
 esp_err_t ts_set_theme(int idx);
 esp_err_t ts_set_theme_by_id(const char *id);
 void ts_theme_next(void);
+/* M3.13 背景左右滑动：dir>0 下一个 / dir<0 上一个（循环；重置轮换计时并持久化） */
+void ts_bg_step(int dir);
 
 /* 定时轮换：每 sec 秒切到下一主题；enable=false 或 sec<=0 关闭 */
 void ts_set_rotation(float sec, bool enable);
@@ -79,8 +81,10 @@ void ts_scare(float x, float y);
 /* ---- M3.12 触摸反馈（软件层：触点光环 + 抬指水波） ---- */
 /* 按住/移动时调用：在 (x,y) 显示触点光环（呼吸） */
 void ts_touch_press(float x, float y);
-/* 抬起时调用：触发扩散水波；kind: 0=点按(撒食) 1=滑动(惊鱼) 2=长按(暂停)，<0=仅取消触点 */
+/* 抬起时调用：触发扩散水波；kind: 0=点按(撒食) 1=切背景 2=长按 3=切内容 4=双击惊鱼，<0=仅取消触点 */
 void ts_touch_release(float x, float y, int kind);
+/* M3.13 顶部/底部名称提示条（HUD）：显示 UTF-8 文本约 1.2 s 后自动消失；NULL 或空串取消 */
+void ts_hud_show(const char *text);
 /* 暂停/继续模拟（触摸长按 2s 切换） */
 void ts_set_paused(bool paused);
 bool ts_is_paused(void);

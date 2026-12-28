@@ -347,7 +347,7 @@ static int cmd_theme(int argc, char **argv)
     ts_get_stats(&st);
     int n = ts_theme_count();
     if (argc == 1) {
-        printf("themes: %d (active=[%d] %s, rotate=%.0fs/%s)\n", n, st.theme_idx, st.theme,
+        printf("backgrounds: %d (active=[%d] %s, rotate=%.0fs/%s)\n", n, st.theme_idx, st.theme,
                st.rotate_sec, st.rotate_enabled ? "on" : "off");
         for (int i = 0; i < n; i++) {
             printf("  [%d] %-9s %s  bg=%s%s\n", i, ts_theme_id(i), ts_theme_name(i),
@@ -438,12 +438,36 @@ static int cmd_tfx(int argc, char **argv)
     float x = (argc >= 3) ? (float)atof(argv[1]) : 180.0f;
     float y = (argc >= 3) ? (float)atof(argv[2]) : 180.0f;
     int kind = (argc >= 4) ? atoi(argv[3]) : 0;
-    if (kind < 0 || kind > 2) {
+    if (kind < 0 || kind > 4) {
         kind = 0;
     }
     ts_touch_press(x, y);
     ts_touch_release(x, y, kind);
-    printf("tfx: ripple at %.0f,%.0f kind=%d\n", x, y, kind);
+    printf("tfx: ripple at %.0f,%.0f kind=%d (0=tap 1=bg 2=long 3=content 4=scare)\n", x, y, kind);
+    return 0;
+}
+
+static int cmd_bg(int argc, char **argv)
+{
+    return cmd_theme(argc, argv);
+}
+
+static int cmd_gesture(int argc, char **argv)
+{
+    if (argc == 1) {
+        app_gesture_info();
+        return 0;
+    }
+    if (strcmp(argv[1], "sim") == 0 && argc >= 3) {
+        app_gesture_sim(argv[2]);
+        return 0;
+    }
+    if (strcmp(argv[1], "hud") == 0) {
+        ts_hud_show(argc >= 3 ? argv[2] : "背景 3/5 日式");
+        printf("hud: shown\n");
+        return 0;
+    }
+    printf("gesture: use 'gesture', 'gesture sim <tap|double|long|left|right|up|down>', 'gesture hud [text]'\n");
     return 0;
 }
 
@@ -515,11 +539,13 @@ static const esp_console_cmd_t s_cmds[] = {
     {.command = "scene", .help = "Print M2 aquarium stats (fps/tod/level)", .func = &cmd_scene},
     {.command = "tod", .help = "Set virtual time of day: tod [0..1] (0=midnight 0.5=noon)", .func = &cmd_tod},
     {.command = "day", .help = "Set virtual day length in seconds: day [10..86400]", .func = &cmd_day},
-    {.command = "theme", .help = "List/switch tank themes: theme [idx|id|next]", .func = &cmd_theme},
-    {.command = "rotate", .help = "Auto theme rotation: rotate [sec|off] (default 600s)", .func = &cmd_rotate},
+    {.command = "theme", .help = "List/switch tank backgrounds (alias: bg): theme [idx|id|next]", .func = &cmd_theme},
+    {.command = "bg", .help = "Background alias of theme: bg [idx|id|next]", .func = &cmd_bg},
+    {.command = "gesture", .help = "Gesture info/sim: gesture [sim <tap|double|long|left|right|up|down>|hud [text]]", .func = &cmd_gesture},
+    {.command = "rotate", .help = "Auto background rotation: rotate [sec|off] (default 600s)", .func = &cmd_rotate},
     {.command = "feed", .help = "Drop food: feed [n] or feed x y [n]", .func = &cmd_feed},
     {.command = "scare", .help = "Scare fish away: scare [x y]", .func = &cmd_scare},
-    {.command = "tfx", .help = "Touch feedback test: tfx [x y] [kind 0..2]", .func = &cmd_tfx},
+    {.command = "tfx", .help = "Touch feedback test: tfx [x y] [kind 0..4]", .func = &cmd_tfx},
     {.command = "pause", .help = "Pause/resume animation: pause [on|off]", .func = &cmd_pause},
     {.command = "cfg", .help = "Show/reset NVS settings: cfg [reset]", .func = &cmd_cfg},
     {.command = "key", .help = "Show BOOT pin level and event counters", .func = &cmd_key},

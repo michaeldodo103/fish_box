@@ -19,6 +19,10 @@ void app_request_fps(int frames);
 void app_touch_dump(void);
 void app_touch_clear(void);
 
+/* M3.13 手势诊断（串口 gesture）：打印阈值/状态；sim 注入合成手势走同一状态机与动作分发 */
+void app_gesture_info(void);
+void app_gesture_sim(const char *what);
+
 /* 启动串口命令行 REPL（UART0, 115200） */
 void console_start_repl(void);
 

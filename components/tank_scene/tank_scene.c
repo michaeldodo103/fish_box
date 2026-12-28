@@ -1,6 +1,7 @@
 #include "tank_scene.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "bsp_lcd.h"
@@ -8,6 +9,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "fish.h"
+#include "hud_font.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 #include "tank_assets.h"
@@ -103,8 +105,13 @@ static float s_tf_x, s_tf_y;            /* 当前触点（屏幕像素） */
 static float s_tf_hold;                 /* 已按住时长（s） */
 static bool  s_tf_rip;                  /* 抬指水波活跃 */
 static float s_tf_rx, s_tf_ry, s_tf_rt; /* 抬指位置与经过时间 */
-static int   s_tf_kind;                 /* 0=点按 1=滑动 2=长按 */
+static int   s_tf_kind;                 /* 0=点按 1=切背景 2=长按 3=切内容 4=双击惊鱼 */
 static float s_tf_anim;                 /* 呼吸相位（按真实时间走，暂停也动） */
+/* ---------- M3.13 HUD 名称提示条 ---------- */
+#define HUD_SEC 1.2f
+static char  s_hud_text[64];
+static bool  s_hud_on;
+static float s_hud_t;
 static bool s_paused;
 static bool s_render_on = true; /* 诊断用：false 时 ts_step 直接返回 */
 static bool s_cfg_ready; /* ts_init 完成前不写 NVS */
@@ -1324,6 +1331,7 @@ static void draw_touch_fx(float dt)
     uint16_t c_ui = ts_dim565(ts_rgb565i(236, 250, 255), 242);
     uint16_t c_warm = ts_dim565(ts_rgb565i(255, 240, 214), 242);
     uint16_t c_cool = ts_dim565(ts_rgb565i(172, 224, 255), 242);
+    uint16_t c_violet = ts_dim565(ts_rgb565i(198, 186, 255), 242);
 
     if (s_tf_down) {
         s_tf_hold += dt;
@@ -1336,7 +1344,14 @@ static void draw_touch_fx(float dt)
     }
     if (s_tf_rip) {
         s_tf_rt += dt;
-        float T = (s_tf_kind == 1) ? 0.42f : 0.55f;
+        float T = 0.55f;
+        if (s_tf_kind == 1) {
+            T = 0.42f;
+        } else if (s_tf_kind == 3) {
+            T = 0.50f;
+        } else if (s_tf_kind == 4) {
+            T = 0.45f;
+        }
         if (s_tf_rt >= T) {
             s_tf_rip = false;
         } else {
@@ -1357,6 +1372,16 @@ static void draw_touch_fx(float dt)
                 rmax = 46.0f;
                 th0 = 1.9f;
                 a0 = 170;
+            } else if (s_tf_kind == 3) {
+                col = c_violet;
+                rmax = 52.0f;
+                th0 = 2.0f;
+                a0 = 180;
+            } else if (s_tf_kind == 4) {
+                col = c_cool;
+                rmax = 62.0f;
+                th0 = 2.4f;
+                a0 = 195;
             }
             float r1 = 5.0f + rmax * e;
             float th1 = th0 * (0.55f + 0.45f * om);
@@ -1377,6 +1402,157 @@ static void draw_touch_fx(float dt)
             }
         }
     }
+}
+
+/* ---------- M3.13 HUD：名称提示条（1.2s 淡入淡出，叠在最上层，平时零开销） ---------- */
+void ts_hud_show(const char *text)
+{
+    if (!s_ready || !text || !text[0]) {
+        s_hud_on = false;
+        return;
+    }
+    strncpy(s_hud_text, text, sizeof(s_hud_text) - 1);
+    s_hud_text[sizeof(s_hud_text) - 1] = '\0';
+    s_hud_on = true;
+    s_hud_t = 0.0f;
+}
+
+/* UTF-8 解码（只处理常用 1~3 字节，非法字节按占位符跳过） */
+static uint32_t hud_utf8_next(const char **pp)
+{
+    const unsigned char *p = (const unsigned char *)*pp;
+    uint32_t cp;
+    if (p[0] < 0x80) {
+        cp = p[0];
+        *pp += 1;
+    } else if ((p[0] & 0xE0) == 0xC0 && p[1]) {
+        cp = ((uint32_t)(p[0] & 0x1F) << 6) | (uint32_t)(p[1] & 0x3F);
+        *pp += 2;
+    } else if ((p[0] & 0xF0) == 0xE0 && p[1] && p[2]) {
+        cp = ((uint32_t)(p[0] & 0x0F) << 12) | ((uint32_t)(p[1] & 0x3F) << 6) |
+             (uint32_t)(p[2] & 0x3F);
+        *pp += 3;
+    } else {
+        cp = 0xFFFD;
+        *pp += 1;
+    }
+    return cp;
+}
+
+static int hud_text_width(const char *text)
+{
+    int w = 0;
+    const char *p = text;
+    while (*p) {
+        uint32_t cp = hud_utf8_next(&p);
+        const hud_glyph_t *g = hud_glyph((uint16_t)cp);
+        w += g ? g->adv : 8;
+    }
+    return w;
+}
+
+static void hud_draw(float dt)
+{
+    if (!s_hud_on) {
+        return;
+    }
+    if (dt > 0.1f) {
+        dt = 0.1f;
+    }
+    s_hud_t += dt;
+    if (s_hud_t >= HUD_SEC) {
+        s_hud_on = false;
+        return;
+    }
+    float a = 1.0f;
+    if (s_hud_t < 0.10f) {
+        a = s_hud_t / 0.10f;
+    }
+    float rem = HUD_SEC - s_hud_t;
+    if (rem < 0.30f) {
+        a = rem / 0.30f;
+    }
+    if (a <= 0.0f) {
+        return;
+    }
+    if (a > 1.0f) {
+        a = 1.0f;
+    }
+
+    int tw = hud_text_width(s_hud_text);
+    if (tw <= 0) {
+        return;
+    }
+    int h = 24;
+    int w = tw + 20;
+    if (w > 300) {
+        w = 300;
+    }
+    int x0 = (TS_W - w) / 2;
+    int y0 = 296 - h / 2;
+    const float r = (float)h * 0.5f; /* 胶囊形 */
+    uint16_t c_pill = ts_rgb565i(8, 20, 26);
+    int a_pill = (int)(168.0f * a);
+    for (int y = y0; y < y0 + h; y++) {
+        uint16_t *row = &ts_fb[(size_t)y * TS_W];
+        float ry = (float)y + 0.5f - (float)(y0 + h / 2);
+        for (int x = x0; x < x0 + w; x++) {
+            float rx = (float)x + 0.5f - (float)(x0 + w / 2);
+            float qx = fabsf(rx) - ((float)w * 0.5f - r);
+            float qy = fabsf(ry) - ((float)h * 0.5f - r);
+            float ox = qx > 0.0f ? qx : 0.0f;
+            float oy = qy > 0.0f ? qy : 0.0f;
+            float sd = sqrtf(ox * ox + oy * oy) + fminf(fmaxf(qx, qy), 0.0f) - r;
+            float cov = 0.5f - sd;
+            if (cov <= 0.0f) {
+                continue;
+            }
+            if (cov > 1.0f) {
+                cov = 1.0f;
+            }
+            fg_blend(row, x, c_pill, (int)((float)a_pill * cov));
+            if (sd > -1.6f && sd < -0.2f) { /* 细描边 */
+                fg_blend(row, x, ts_rgb565i(170, 200, 214), (int)(70.0f * a * cov));
+            }
+        }
+    }
+    /* 文本 */
+    int tx = x0 + 10;
+    int ty = y0 + (h - 16) / 2;
+    uint16_t c_txt = ts_dim565(ts_rgb565i(236, 250, 255), 250);
+    int a_txt = (int)(242.0f * a);
+    const char *p = s_hud_text;
+    while (*p) {
+        uint32_t cp = hud_utf8_next(&p);
+        const hud_glyph_t *g = hud_glyph((uint16_t)cp);
+        if (!g) {
+            tx += 8;
+            continue;
+        }
+        if (tx + 16 <= x0 + w - 6 || g->adv <= 16) {
+            for (int row = 0; row < 16; row++) {
+                uint16_t bits = g->rows[row];
+                if (!bits) {
+                    continue;
+                }
+                int py = ty + row;
+                if (py < y0 || py >= y0 + h) {
+                    continue;
+                }
+                uint16_t *fbrow = &ts_fb[(size_t)py * TS_W];
+                for (int col = 0; col < 16; col++) {
+                    if (bits & (uint16_t)(1u << (15 - col))) {
+                        int px = tx + col;
+                        if (px >= x0 + 4 && px < x0 + w - 4) {
+                            fg_blend(fbrow, px, c_txt, a_txt);
+                        }
+                    }
+                }
+            }
+        }
+        tx += g->adv;
+    }
+    ts_add_rect(x0 - 1, y0 - 1, w + 2, h + 2);
 }
 
 /* ---------- 顶部水面波光带：透视排布（上密下疏、上窄下宽）的波状亮带 ---------- */
@@ -1635,6 +1811,7 @@ esp_err_t ts_cfg_reset(void)
     s_paused = false;
     s_rot_t0 = esp_timer_get_time();
     s_theme_pending = 0;
+    s_hud_on = false;
     ESP_LOGI(TAG, "cfg reset to defaults: theme=0 tod=%.2f day=%.0fs rotate=%.0fs/on", s_tod,
              s_day_sec, s_rot_sec);
     return ESP_OK;
@@ -1770,7 +1947,7 @@ void ts_touch_release(float x, float y, int kind)
     }
     s_tf_down = false;
     s_tf_hold = 0.0f;
-    if (kind < 0 || kind > 2) {
+    if (kind < 0 || kind > 4) {
         s_tf_rip = false; /* 仅取消触点，不产生水波 */
         return;
     }
@@ -1997,6 +2174,11 @@ static void apply_theme(int idx)
     s_tf_hold = 0.0f;
     s_tf_rt = 0.0f;
     cfg_save();
+    if (s_cfg_ready) {
+        char hb[48];
+        snprintf(hb, sizeof(hb), "背景 %d/%d %s", idx + 1, N_THEMES, s_theme->name);
+        ts_hud_show(hb);
+    }
     ESP_LOGI(TAG, "theme [%d] %s (%s): %d fish, %d bubbles, %d plants, bg=%s", idx,
              s_theme->id, s_theme->name, s_nfish, s_nbub, s_theme->n_plants,
              s_theme->bg_asset ? s_theme->bg_asset : "procedural");
@@ -2032,6 +2214,7 @@ esp_err_t ts_init(void)
     s_tf_rip = false;
     s_tf_hold = 0.0f;
     s_tf_rt = 0.0f;
+    s_hud_on = false;
     s_paused = false;
     cfg_load(); /* 读取上次主题/昼夜/日长/轮换（无则默认） */
     s_ready = true;
@@ -2135,6 +2318,22 @@ esp_err_t ts_set_theme_by_id(const char *id)
 void ts_theme_next(void)
 {
     s_theme_pending = (s_theme_idx + 1) % N_THEMES;
+}
+
+void ts_bg_step(int dir)
+{
+    int cur = s_theme_idx;
+    if (cur < 0 || cur >= N_THEMES) {
+        cur = 0;
+    }
+    int next = cur + (dir >= 0 ? 1 : -1);
+    if (next < 0) {
+        next += N_THEMES;
+    }
+    if (next >= N_THEMES) {
+        next -= N_THEMES;
+    }
+    s_theme_pending = next;
 }
 
 void ts_set_rotation(float sec, bool enable)
@@ -2344,6 +2543,7 @@ void ts_step(float dt)
     int64_t t_fs1 = esp_timer_get_time();
     /* 触摸反馈叠在最上层（触点光环 / 抬指水波）；无交互时零开销 */
     draw_touch_fx(dt);
+    hud_draw(dt);
     s_acc_t[PH_WEEDS] += t_wd1 - t_rs1;
     s_acc_t[PH_BUBBLES] += t_bb1 - t_wd1;
     s_acc_t[PH_FISH] += t_fg0 - t_bb1;
