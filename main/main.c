@@ -265,14 +265,26 @@ static void on_gesture_event(gesture_event_t ev, float x, float y, int64_t dur_m
         }
         break;
     case GEST_SWIPE_LEFT:
-        ts_bg_step(1);
-        ts_touch_release(x, y, 1);
-        ESP_LOGI(TAG, "TOUCH swipe LEFT %lldms -> bg next (at x=%.0f y=%.0f)", (long long)dur_ms, x, y);
+        if (clock) {
+            ts_clock_style_step(1);
+            ts_touch_release(x, y, 1);
+            ESP_LOGI(TAG, "TOUCH swipe LEFT %lldms -> clock style next (at x=%.0f y=%.0f)", (long long)dur_ms, x, y);
+        } else {
+            ts_bg_step(1);
+            ts_touch_release(x, y, 1);
+            ESP_LOGI(TAG, "TOUCH swipe LEFT %lldms -> bg next (at x=%.0f y=%.0f)", (long long)dur_ms, x, y);
+        }
         break;
     case GEST_SWIPE_RIGHT:
-        ts_bg_step(-1);
-        ts_touch_release(x, y, 1);
-        ESP_LOGI(TAG, "TOUCH swipe RIGHT %lldms -> bg prev (at x=%.0f y=%.0f)", (long long)dur_ms, x, y);
+        if (clock) {
+            ts_clock_style_step(-1);
+            ts_touch_release(x, y, 1);
+            ESP_LOGI(TAG, "TOUCH swipe RIGHT %lldms -> clock style prev (at x=%.0f y=%.0f)", (long long)dur_ms, x, y);
+        } else {
+            ts_bg_step(-1);
+            ts_touch_release(x, y, 1);
+            ESP_LOGI(TAG, "TOUCH swipe RIGHT %lldms -> bg prev (at x=%.0f y=%.0f)", (long long)dur_ms, x, y);
+        }
         break;
     case GEST_SWIPE_UP:
         ts_content_step(1);
@@ -386,7 +398,7 @@ void app_gesture_info(void)
         printf("gesture: state down=%d locked=%d consumed=%d x=%.0f y=%.0f\n", s_gest.down ? 1 : 0,
                s_gest.locked, s_gest.consumed ? 1 : 0, s_gest.x, s_gest.y);
     }
-    printf("gesture: sim <tap|double|long|left|right|up|down>; real gestures -> tap/double-tap(scare)/long(pause or clock style)/left-right(bg)/up-down(content)\n");
+    printf("gesture: sim <tap|double|long|left|right|up|down>; real gestures -> tap/double-tap(scare)/long(pause or clock style)/left-right(bg, or clock style in clock)/up-down(content)\n");
 }
 
 void app_gesture_sim(const char *what)
@@ -621,7 +633,7 @@ void app_print_info(void)
                ts_theme_count(), ts.theme, ts_theme_name(ts.theme_idx), ts_theme_bg(ts.theme_idx),
                ts.rotate_sec, ts.rotate_enabled ? "on" : "off");
     }
-    printf("input     : BOOT=IO%d ready=%d (short=feed/clock time hud, long=next bg); touch tap=feed/clock time hud, double-tap=scare(aquarium), left/right=bg, up/down=content, long2s=pause(aquarium)/next clock style\n",
+    printf("input     : BOOT=IO%d ready=%d (short=feed/clock time hud, long=next bg); touch tap=feed/clock time hud, double-tap=scare(aquarium), left/right=bg(aquarium)/clock style(clock), up/down=content, long2s=pause(aquarium)/next clock style\n",
            PIN_BUTTON_BOOT, bsp_button_is_ready() ? 1 : 0);
     printf("assets    : ready=%d, count=%d (%s)\n", ta_is_ready() ? 1 : 0, ta_count(),
            ta_is_ready() ? "AQAS" : "none");

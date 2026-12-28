@@ -655,7 +655,7 @@ M3.9 之后用户选的下一步第一项：立体感补最后一块——前景
   - 与离线预览（`tools/clock_face_preview.py`）同坐标/配色；少数渐变做了简化：熊猫副盘用纯色+叠层代替径向渐变、翡翠 12 点夜光珠用两枚圆盘近似、高光用 `1/(1+k u²)` 近似高斯。
 - **渲染事件驱动**（`clock_step`）：仅 `s_full || 时分秒变化 || HUD || 触摸反馈` 才渲染；空闲 `tank_task` `vTaskDelay(1)`。压暗背景缓存 `s_clk_base`（PSRAM，按 theme+亮度档），切表盘/跨日只 `memcpy` 缓存并重烘表盘；切背景/亮度档跨档才重建压暗背景。
 - **时间源**：`settimeofday`/`time()` + 纯整数 UTC+8 换算（不依赖 newlib TZ）；有效范围 `[2025-01-01, 2100-01-01)`；`time set <epoch>` / `time set YYYY-MM-DD HH:MM:SS`（修复：日期时间式实为 4 个 token，原判 `argc>=5` 导致总是 usage）、`tools/time_sync.py [COM10]`；校时立即落盘 `epoch`，运行中每 300 s 节流落盘；冷启动恢复并日志 `time restored from nvs (may be stale)`。时钟有效且 `ctod=on` 时用真实时间驱动背景亮度档（不写 `tod`），进入时钟页保存原虚拟 `s_tod`、切回水族馆恢复；`ctod=off` 沿用虚拟昼夜。未校时展示位固定 10:10 且亮度档固定（避免虚拟时钟漂移导致每隔几秒重烘）。
-- **交互**：时钟页点按=时间 HUD（不撒食）；双击=忽略；长按=下一款表盘+HUD「表盘 n/4 名称」；上/下滑切内容；左/右滑切背景（外圈 12 px 立即可见）；BOOT 短按=时间 HUD、长按=下一背景；`pause` 仅对水族馆有可见效果。
+- **交互**：时钟页点按=时间 HUD（不撒食）；双击=忽略；左右滑=下一/上一款表盘 + HUD「表盘 n/4 名称」（用户验收后由「切背景」调整，详见 §25 补记）；长按=下一款表盘 + HUD；上/下滑切内容；BOOT 短按=时间 HUD、长按=下一背景（时钟页外圈 12 px 可见）；`pause` 仅对水族馆有可见效果。
 - **命令**：新增 `content [idx|id|next|prev]`、`clock [style [idx|id|next|prev]|tod on|off]`、`time [set ...]`；`scene` 追加 `content=.. style=.. time=.. valid=.. bakes=`；`gesture sim` 与真实手势共用状态机/动作分发。
 - **文件**：新增 `clock_face.c/.h`、`tools/clock_face_preview.py`、`tools/time_sync.py`；改 `tank_scene.c`、`tank_scene.h`、`hud_font.c`（重生成，补「时间未设置/内容/表盘」等字模）、`CMakeLists.txt`、`main.c`、`cmd_console.c`、`gen_hud_font.py`、`README.md`、`docs/M3.14_clock_impl_plan.md`。
 - **实测（COM10，240 MHz，编译 0 error / 0 warning）**：
@@ -666,3 +666,5 @@ M3.9 之后用户选的下一步第一项：立体感补最后一块——前景
   - NVS：`cfg reset` → 默认（aquarium/emerald/ctod on/time unset）；设置 clock/ribbed/time 后硬件复位 → 日志 `nvs cfg: 9 key(s) loaded ... content=1:clock style=3 ctod=on time=valid`、`time restored from nvs (may be stale)`、`clock bake ... total=141 ms`。
   - 限制：表盘烘焙 **62–80 ms**（face 50–69 ms + base 11 ms），略超方案预算 60 ms；为一次性切换开销，<100 ms 无感知，暂不再投入优化。无电池 RTC，断电期间时间不走，上电后为断电前 epoch（stale），需重新校时；长期运行精度取决于内部 RC 振荡器。
   - 实机目视验收（四向滑动、长按切表盘、点按 HUD、4 款表盘观感与外圈背景露出）待用户确认；串口抓到的个别中文乱码为 `serial_nr.py` 分块解码边界问题，非固件问题。
+
+- **补记（验收反馈，2026-12-28）**：时钟内容下左右滑动改为**切换表盘**（左滑下一个 / 右滑上一个，HUD「表盘 n/4 名称」），不再切背景；时钟页切背景改用 BOOT 长按或先切回水族馆。水族馆左右滑仍切背景。实测 `gesture sim left/right` 表盘 3→0→1、4→0 并重烘 62–92 ms，编译 0 warning。
