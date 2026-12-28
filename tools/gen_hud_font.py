@@ -37,6 +37,8 @@ CJK_SETS = [
     "翡翠潜水熊猫计时八角运动横纹",
     # inspired names kept for reference/aliases in console output
     "绿水鬼三眼皇家橡树百达翡丽鹦鹉螺",
+    # M3.14 clock HUD
+    "时间未设置",
 ]
 
 

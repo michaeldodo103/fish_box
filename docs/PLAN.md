@@ -644,3 +644,25 @@ M3.9 之后用户选的下一步第一项：立体感补最后一块——前景
 - **命令**：新增 `bg`（`theme` 别名，列表文案改 backgrounds）、`gesture [sim <tap|double|long|left|right|up|down>|hud [文本]]`；`tfx` kind 0..4；`id`/README 交互说明同步。
 - **验证（COM10 实机）**：`idf.py build` 0 warning / 0 error；烧录后串口：`gesture sim left` 从 NVS 的 4(arctic) → 0(tropical)，`gesture sim right` → 4(arctic)，`gesture sim tap` → feed 3，`gesture sim double` → 第一下 tap 撒食 + 第二下 double-tap 惊鱼，`gesture sim up` → 记录 swipe UP（待 M3.14），`gesture hud 背景 3/5 日式` 正常；切换后 `scene` 帧率 41.2 fps、推屏 19%，无异常日志。HUD 字模用真实字模离线渲染预览确认可读。真实手指四向滑动留给用户顺手验证（逻辑路径与 sim 共用同一状态机/动作分发）。
 - **限制/待办**：上/下滑动作、内容框架、时钟表盘（4 款腕表风格）、串口校时在 M3.14。
+
+## 25. M3.14 内容主题 × 四款表盘 × 串口校时（2026-12-28）
+
+拍板（「按默认」，详见 `docs/M3.14_clock_impl_plan.md §9`）：表盘外径 168 px（外圈 12 px 露出压暗背景）、未校时指针 10:10 + 日期 `--` + HUD「时间未设置」、时钟页点按显示 `HH:MM:SS 星期` HUD、翡翠/八角/横纹带日期而熊猫无日期、epoch 落盘节流 300 s。
+
+- **内容轴**：新增 `content`（0 `aquarium` 水族馆 / 1 `clock` 时钟），上下滑切换，NVS 键 `cont`；`theme` 仍表示背景。状态 `(bg, content, clock_style)`。
+- **表盘**（新增 `components/tank_scene/clock_face.h/.c`，全部程序化、无新素材）：去标识化 4 款——`emerald_diver 翡翠潜水`、`panda_chrono 熊猫计时`、`octagon_sport 八角运动`、`ribbed_sport 横纹运动`；静态层（表圈/刻度/纹理/时标/副盘/螺丝/日期窗）烘焙进 `ts_bg`，指针每秒画进 `ts_fb` 并走 `restore_rect` 还原。
+  - 性能改写：ESP32-S3 无硬件除法/开方/取整/三角，逐像素改为纯整数 565 运算 + LUT（径向渐变 `s_rlut`、放射纹 `s_sunmap` 360×360、拉丝钢 `s_steel_lut`、棋盘/高光/相位列缓存）；圆/环/胶囊用平方距离线性化覆盖率；圆角方形/八边形用 8× 子像素整数 SDF；ribbed 钢圈+盘面+内唇合并为单遍扫描。
+  - 与离线预览（`tools/clock_face_preview.py`）同坐标/配色；少数渐变做了简化：熊猫副盘用纯色+叠层代替径向渐变、翡翠 12 点夜光珠用两枚圆盘近似、高光用 `1/(1+k u²)` 近似高斯。
+- **渲染事件驱动**（`clock_step`）：仅 `s_full || 时分秒变化 || HUD || 触摸反馈` 才渲染；空闲 `tank_task` `vTaskDelay(1)`。压暗背景缓存 `s_clk_base`（PSRAM，按 theme+亮度档），切表盘/跨日只 `memcpy` 缓存并重烘表盘；切背景/亮度档跨档才重建压暗背景。
+- **时间源**：`settimeofday`/`time()` + 纯整数 UTC+8 换算（不依赖 newlib TZ）；有效范围 `[2025-01-01, 2100-01-01)`；`time set <epoch>` / `time set YYYY-MM-DD HH:MM:SS`（修复：日期时间式实为 4 个 token，原判 `argc>=5` 导致总是 usage）、`tools/time_sync.py [COM10]`；校时立即落盘 `epoch`，运行中每 300 s 节流落盘；冷启动恢复并日志 `time restored from nvs (may be stale)`。时钟有效且 `ctod=on` 时用真实时间驱动背景亮度档（不写 `tod`），进入时钟页保存原虚拟 `s_tod`、切回水族馆恢复；`ctod=off` 沿用虚拟昼夜。未校时展示位固定 10:10 且亮度档固定（避免虚拟时钟漂移导致每隔几秒重烘）。
+- **交互**：时钟页点按=时间 HUD（不撒食）；双击=忽略；长按=下一款表盘+HUD「表盘 n/4 名称」；上/下滑切内容；左/右滑切背景（外圈 12 px 立即可见）；BOOT 短按=时间 HUD、长按=下一背景；`pause` 仅对水族馆有可见效果。
+- **命令**：新增 `content [idx|id|next|prev]`、`clock [style [idx|id|next|prev]|tod on|off]`、`time [set ...]`；`scene` 追加 `content=.. style=.. time=.. valid=.. bakes=`；`gesture sim` 与真实手势共用状态机/动作分发。
+- **文件**：新增 `clock_face.c/.h`、`tools/clock_face_preview.py`、`tools/time_sync.py`；改 `tank_scene.c`、`tank_scene.h`、`hud_font.c`（重生成，补「时间未设置/内容/表盘」等字模）、`CMakeLists.txt`、`main.c`、`cmd_console.c`、`gen_hud_font.py`、`README.md`、`docs/M3.14_clock_impl_plan.md`。
+- **实测（COM10，240 MHz，编译 0 error / 0 warning）**：
+  - 切表盘（压暗背景命中缓存 base=11 ms）：`panda 64 ms (face 53)`、`octagon 80 ms (face 69)`、`ribbed 75 ms (face 63)`、`emerald 62 ms (face 50)`；首次翡翠含 sunmap 生成约 +33 ms。
+  - 切背景/亮度跨档（重建压暗背景）：`base 76 ms（程序化热带）/ 124 ms（arctic 底图）`，合计 `130–178 ms`（一次性）。
+  - 时间：`time set 2026-12-28 20:30:00` → `time` 回读一致；`time_sync.py COM10` → `OK`；`23:59:57` 跨日 → 00:00:00 仅重烘一次（`total=62 ms, base=11 hit, face=50`）。
+  - 手势：`gesture sim tap` → 时钟时间 HUD、不撒食；`double` → 忽略；`long` → `panda_chrono` 重烘；`left/right` 切背景重烘；`down` → 水族馆（`scene` 50.3 fps、push 27,988 px 22%、step 11.47 ms）；`up` → 时钟（空闲 `push=0 calls=0`，跑秒 `fps≈1.0`）。
+  - NVS：`cfg reset` → 默认（aquarium/emerald/ctod on/time unset）；设置 clock/ribbed/time 后硬件复位 → 日志 `nvs cfg: 9 key(s) loaded ... content=1:clock style=3 ctod=on time=valid`、`time restored from nvs (may be stale)`、`clock bake ... total=141 ms`。
+  - 限制：表盘烘焙 **62–80 ms**（face 50–69 ms + base 11 ms），略超方案预算 60 ms；为一次性切换开销，<100 ms 无感知，暂不再投入优化。无电池 RTC，断电期间时间不走，上电后为断电前 epoch（stale），需重新校时；长期运行精度取决于内部 RC 振荡器。
+  - 实机目视验收（四向滑动、长按切表盘、点按 HUD、4 款表盘观感与外圈背景露出）待用户确认；串口抓到的个别中文乱码为 `serial_nr.py` 分块解码边界问题，非固件问题。

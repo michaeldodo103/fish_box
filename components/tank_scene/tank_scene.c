@@ -3,8 +3,11 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/time.h>
+#include <time.h>
 
 #include "bsp_lcd.h"
+#include "clock_face.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -115,6 +118,39 @@ static float s_hud_t;
 static bool s_paused;
 static bool s_render_on = true; /* 诊断用：false 时 ts_step 直接返回 */
 static bool s_cfg_ready; /* ts_init 完成前不写 NVS */
+
+/* ---------- M3.14 内容 / 时钟 / 时间源 ---------- */
+typedef struct {
+    const char *id;
+    const char *name;
+} content_desc_t;
+static const content_desc_t k_contents[] = {{"aquarium", "水族馆"}, {"clock", "时钟"}};
+#define N_CONTENTS ((int)(sizeof(k_contents) / sizeof(k_contents[0])))
+#define CONTENT_CLOCK 1
+#define TIME_MIN_VALID 1735689600LL /* 2025-01-01 00:00:00 UTC */
+#define TIME_MAX_VALID 4102444800LL /* 2100-01-01 00:00:00 UTC */
+#define TZ_OFF_SEC (8 * 3600)       /* 本地时区固定 UTC+8（纯算术换算，不依赖 newlib TZ） */
+#define EPOCH_SAVE_MS 300000        /* 运行中 epoch 落盘节流（5 分钟） */
+#define CLK_DIM256 118              /* 时钟页背景压暗系数（约 0.46） */
+
+static int s_content; /* 0=aquarium 1=clock */
+static int s_cstyle;  /* 0..CLK_STYLE_COUNT-1 */
+static bool s_ctod = true; /* 时钟页背景昼夜跟随真实时间 */
+static volatile int s_content_pending = -1;
+static volatile int s_cstyle_pending = -1;
+static bool s_clk_need_bake;
+static int s_clk_baked_style = -1;
+static int s_clk_baked_yday = -2;
+static bool s_time_valid;
+static int64_t s_epoch_save_ms;
+static bool s_vtod_saved;
+static float s_vtod;
+static int s_clk_bakes;
+static uint16_t *s_clk_base; /* 时钟页压暗后的静态背景缓存（PSRAM，省去切表盘/跨日时重建整屏） */
+static int s_clk_base_theme = -1;
+static int s_clk_base_lvl = -1;
+static int s_clk_hh = 10, s_clk_mm = 10, s_clk_ss = 0;
+static int s_clk_last_hh = -1, s_clk_last_mm = -1, s_clk_last_ss = -1;
 
 static void cfg_save(void);
 
@@ -1736,6 +1772,321 @@ static void draw_motes(bool front, float dt, int b256)
     }
 }
 
+/* ---------- M3.14 时间源（UTC epoch ↔ 本地 UTC+8，纯整数算术） ---------- */
+typedef struct {
+    int year, mon, mday, hh, mm, ss, yday, wday;
+} clk_tm_t;
+
+static int64_t days_from_civil(int y, int m, int d)
+{
+    int yy = y - (m <= 2 ? 1 : 0);
+    int64_t era = (yy >= 0 ? yy : yy - 399) / 400;
+    unsigned yoe = (unsigned)(yy - (int)era * 400);
+    unsigned mp = (unsigned)(m + (m > 2 ? -3 : 9));
+    unsigned doy = (153u * mp + 2u) / 5u + (unsigned)d - 1u;
+    unsigned doe = yoe * 365u + yoe / 4u - yoe / 100u + doy;
+    return era * 146097 + (int64_t)doe - 719468;
+}
+
+static void civil_from_days(int64_t z, int *y, int *m, int *d)
+{
+    z += 719468;
+    int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    unsigned doe = (unsigned)(z - era * 146097);
+    unsigned yoe = (doe - doe / 1460u + doe / 36524u - doe / 146096u) / 365u;
+    int yy = (int)yoe + (int)era * 400;
+    unsigned doy = doe - (365u * yoe + yoe / 4u - yoe / 100u);
+    unsigned mp = (5u * doy + 2u) / 153u;
+    *d = (int)(doy - (153u * mp + 2u) / 5u + 1u);
+    *m = (int)(mp < 10u ? mp + 3u : mp - 9u);
+    *y = yy + (*m <= 2 ? 1 : 0);
+}
+
+static bool clk_local(clk_tm_t *out)
+{
+    if (!s_time_valid) {
+        return false;
+    }
+    int64_t now = (int64_t)time(NULL);
+    int64_t loc = now + TZ_OFF_SEC;
+    int64_t days = loc >= 0 ? loc / 86400 : (loc - 86399) / 86400;
+    int sod = (int)(loc - days * 86400);
+    civil_from_days(days, &out->year, &out->mon, &out->mday);
+    out->hh = sod / 3600;
+    out->mm = (sod / 60) % 60;
+    out->ss = sod % 60;
+    int wd = (int)((days + 4) % 7);
+    if (wd < 0) {
+        wd += 7;
+    }
+    out->wday = wd;
+    out->yday = (int)(days - days_from_civil(out->year, 1, 1));
+    return true;
+}
+
+static bool epoch_ok(int64_t e)
+{
+    return e >= TIME_MIN_VALID && e < TIME_MAX_VALID;
+}
+
+static void time_persist_epoch(void)
+{
+    if (!s_cfg_ready || !s_time_valid) {
+        return;
+    }
+    nvs_handle_t h;
+    if (nvs_open(CFG_NS, NVS_READWRITE, &h) != ESP_OK) {
+        return;
+    }
+    nvs_set_i64(h, "epoch", (int64_t)time(NULL));
+    nvs_commit(h);
+    nvs_close(h);
+}
+
+bool ts_time_valid(void)
+{
+    return s_time_valid;
+}
+
+int64_t ts_time_now(void)
+{
+    return s_time_valid ? (int64_t)time(NULL) : 0;
+}
+
+bool ts_time_set_epoch(int64_t epoch)
+{
+    if (!epoch_ok(epoch)) {
+        ESP_LOGW(TAG, "time set: epoch %lld out of range (%lld..%lld)", (long long)epoch,
+                 (long long)TIME_MIN_VALID, (long long)TIME_MAX_VALID);
+        return false;
+    }
+    struct timeval tv;
+    tv.tv_sec = (time_t)epoch;
+    tv.tv_usec = 0;
+    settimeofday(&tv, NULL);
+    s_time_valid = true;
+    s_epoch_save_ms = esp_timer_get_time() / 1000;
+    s_clk_need_bake = true;
+    s_clk_last_hh = -1;
+    time_persist_epoch();
+    clk_tm_t tm;
+    if (clk_local(&tm)) {
+        ESP_LOGI(TAG, "time set: %04d-%02d-%02d %02d:%02d:%02d CST+8 epoch=%lld", tm.year, tm.mon, tm.mday,
+                 tm.hh, tm.mm, tm.ss, (long long)epoch);
+    }
+    return true;
+}
+
+bool ts_time_set_local(int year, int mon, int mday, int hh, int mm, int ss)
+{
+    if (year < 2025 || year > 2099 || mon < 1 || mon > 12 || mday < 1 || mday > 31 || hh < 0 || hh > 23 ||
+        mm < 0 || mm > 59 || ss < 0 || ss > 60) {
+        return false;
+    }
+    int64_t epoch = days_from_civil(year, mon, mday) * 86400 + (int64_t)hh * 3600 + (int64_t)mm * 60 + ss -
+                    TZ_OFF_SEC;
+    return ts_time_set_epoch(epoch);
+}
+
+bool ts_time_format(char *buf, int n)
+{
+    if (!buf || n <= 0) {
+        return false;
+    }
+    clk_tm_t tm;
+    if (!clk_local(&tm)) {
+        snprintf(buf, (size_t)n, "not set (use 'time set' or tools/time_sync.py)");
+        return false;
+    }
+    static const char *const wd[7] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+    snprintf(buf, (size_t)n, "%04d-%02d-%02d %02d:%02d:%02d CST+8 (%s)", tm.year, tm.mon, tm.mday, tm.hh,
+             tm.mm, tm.ss, wd[tm.wday % 7]);
+    return true;
+}
+
+void ts_time_civil(int *year, int *mon, int *mday, int *hh, int *mm, int *ss, int *wday)
+{
+    clk_tm_t tm;
+    if (!clk_local(&tm)) {
+        if (year) {
+            *year = 0;
+        }
+        if (mon) {
+            *mon = 0;
+        }
+        if (mday) {
+            *mday = 0;
+        }
+        if (hh) {
+            *hh = 10;
+        }
+        if (mm) {
+            *mm = 10;
+        }
+        if (ss) {
+            *ss = 0;
+        }
+        if (wday) {
+            *wday = 0;
+        }
+        return;
+    }
+    if (year) {
+        *year = tm.year;
+    }
+    if (mon) {
+        *mon = tm.mon;
+    }
+    if (mday) {
+        *mday = tm.mday;
+    }
+    if (hh) {
+        *hh = tm.hh;
+    }
+    if (mm) {
+        *mm = tm.mm;
+    }
+    if (ss) {
+        *ss = tm.ss;
+    }
+    if (wday) {
+        *wday = tm.wday;
+    }
+}
+
+/* ---------- M3.14 内容 / 表盘公开接口（只在渲染任务里生效，经 pending 传递） ---------- */
+int ts_content_count(void)
+{
+    return N_CONTENTS;
+}
+
+const char *ts_content_id(int idx)
+{
+    return (idx >= 0 && idx < N_CONTENTS) ? k_contents[idx].id : "?";
+}
+
+const char *ts_content_name(int idx)
+{
+    return (idx >= 0 && idx < N_CONTENTS) ? k_contents[idx].name : "?";
+}
+
+int ts_content_find(const char *id)
+{
+    if (!id) {
+        return -1;
+    }
+    for (int i = 0; i < N_CONTENTS; i++) {
+        if (strcmp(k_contents[i].id, id) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+int ts_content_idx(void)
+{
+    return s_content;
+}
+
+bool ts_content_is_clock(void)
+{
+    return s_content == CONTENT_CLOCK;
+}
+
+esp_err_t ts_content_set(int idx)
+{
+    if (idx < 0 || idx >= N_CONTENTS) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    s_content_pending = idx;
+    return ESP_OK;
+}
+
+void ts_content_step(int dir)
+{
+    int cur = (s_content_pending >= 0) ? s_content_pending : s_content;
+    int nxt = cur + (dir >= 0 ? 1 : -1);
+    if (nxt < 0) {
+        nxt += N_CONTENTS;
+    }
+    if (nxt >= N_CONTENTS) {
+        nxt -= N_CONTENTS;
+    }
+    s_content_pending = nxt;
+}
+
+int ts_clock_style_count(void)
+{
+    return CLK_STYLE_COUNT;
+}
+
+const char *ts_clock_style_id(int idx)
+{
+    return clk_style_id(idx);
+}
+
+const char *ts_clock_style_name(int idx)
+{
+    return clk_style_name(idx);
+}
+
+int ts_clock_style_idx(void)
+{
+    return s_cstyle;
+}
+
+esp_err_t ts_clock_style_set(int idx)
+{
+    if (idx < 0 || idx >= CLK_STYLE_COUNT) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    s_cstyle_pending = idx;
+    return ESP_OK;
+}
+
+void ts_clock_style_step(int dir)
+{
+    int cur = (s_cstyle_pending >= 0) ? s_cstyle_pending : s_cstyle;
+    int nxt = cur + (dir >= 0 ? 1 : -1);
+    if (nxt < 0) {
+        nxt += CLK_STYLE_COUNT;
+    }
+    if (nxt >= CLK_STYLE_COUNT) {
+        nxt -= CLK_STYLE_COUNT;
+    }
+    s_cstyle_pending = nxt;
+}
+
+void ts_clock_set_tod_sync(bool on)
+{
+    if (s_ctod == on) {
+        return;
+    }
+    if (s_content == CONTENT_CLOCK) {
+        if (on && s_time_valid) {
+            s_vtod = s_tod;
+            s_vtod_saved = true;
+        } else if (!on && s_vtod_saved) {
+            s_tod = s_vtod;
+            s_vtod_saved = false;
+        }
+    }
+    s_ctod = on;
+    s_clk_need_bake = true;
+    cfg_save();
+    ESP_LOGI(TAG, "clock tod sync: %s", on ? "on (background follows real time)" : "off (virtual day)");
+}
+
+bool ts_clock_tod_sync(void)
+{
+    return s_ctod;
+}
+
+bool ts_clock_idle(void)
+{
+    return s_content == CONTENT_CLOCK && !s_hud_on && !s_tf_down && !s_tf_rip && !s_full;
+}
+
 /* ---------- M3：NVS 设置持久化 ---------- */
 static void cfg_save(void)
 {
@@ -1752,6 +2103,12 @@ static void cfg_save(void)
     nvs_set_i32(h, "day", (int32_t)lroundf(s_day_sec));
     nvs_set_i32(h, "rot", (int32_t)lroundf(s_rot_sec));
     nvs_set_u8(h, "rot_en", s_rot_en ? 1 : 0);
+    nvs_set_i32(h, "cont", s_content);
+    nvs_set_i32(h, "cstyle", s_cstyle);
+    nvs_set_u8(h, "ctod", s_ctod ? 1 : 0);
+    if (s_time_valid) {
+        nvs_set_i64(h, "epoch", (int64_t)time(NULL));
+    }
     esp_err_t e = nvs_commit(h);
     nvs_close(h);
     if (e != ESP_OK) {
@@ -1790,9 +2147,37 @@ static int cfg_load(void)
         s_rot_en = (u8 != 0);
         found++;
     }
+    if (nvs_get_i32(h, "cont", &v) == ESP_OK && v >= 0 && v < N_CONTENTS) {
+        s_content = (int)v;
+        found++;
+    }
+    if (nvs_get_i32(h, "cstyle", &v) == ESP_OK && v >= 0 && v < CLK_STYLE_COUNT) {
+        s_cstyle = (int)v;
+        found++;
+    }
+    if (nvs_get_u8(h, "ctod", &u8) == ESP_OK) {
+        s_ctod = (u8 != 0);
+        found++;
+    }
+    int64_t ep = 0;
+    if (nvs_get_i64(h, "epoch", &ep) == ESP_OK && epoch_ok(ep)) {
+        struct timeval tv;
+        tv.tv_sec = (time_t)ep;
+        tv.tv_usec = 0;
+        settimeofday(&tv, NULL);
+        s_time_valid = true;
+        found++;
+        clk_tm_t tm;
+        if (clk_local(&tm)) {
+            ESP_LOGI(TAG, "time restored from nvs (may be stale): %04d-%02d-%02d %02d:%02d:%02d CST+8",
+                     tm.year, tm.mon, tm.mday, tm.hh, tm.mm, tm.ss);
+        }
+    }
     nvs_close(h);
-    ESP_LOGI(TAG, "nvs cfg: %d key(s) loaded (theme=%d tod=%.3f day=%.0fs rotate=%.0fs/%s)", found,
-             s_theme_idx, s_tod, s_day_sec, s_rot_sec, s_rot_en ? "on" : "off");
+    ESP_LOGI(TAG, "nvs cfg: %d key(s) loaded (theme=%d tod=%.3f day=%.0fs rotate=%.0fs/%s content=%d:%s style=%d "
+                  "ctod=%s time=%s)",
+             found, s_theme_idx, s_tod, s_day_sec, s_rot_sec, s_rot_en ? "on" : "off", s_content,
+             ts_content_id(s_content), s_cstyle, s_ctod ? "on" : "off", s_time_valid ? "valid" : "unset");
     return found;
 }
 
@@ -1812,8 +2197,21 @@ esp_err_t ts_cfg_reset(void)
     s_rot_t0 = esp_timer_get_time();
     s_theme_pending = 0;
     s_hud_on = false;
-    ESP_LOGI(TAG, "cfg reset to defaults: theme=0 tod=%.2f day=%.0fs rotate=%.0fs/on", s_tod,
-             s_day_sec, s_rot_sec);
+    s_content = 0;
+    s_cstyle = 0;
+    s_ctod = true;
+    s_content_pending = -1;
+    s_cstyle_pending = -1;
+    s_time_valid = false;
+    s_vtod_saved = false;
+    s_clk_need_bake = true;
+    s_clk_baked_style = -1;
+    s_clk_baked_yday = -2;
+    s_clk_last_hh = -1;
+    s_tf_down = false;
+    s_tf_rip = false;
+    ESP_LOGI(TAG, "cfg reset to defaults: theme=0 tod=%.2f day=%.0fs rotate=%.0fs/on content=0 cstyle=0 ctod=on time=unset",
+             s_tod, s_day_sec, s_rot_sec);
     return ESP_OK;
 }
 
@@ -2201,6 +2599,12 @@ esp_err_t ts_init(void)
         return ESP_ERR_NO_MEM;
     }
     memset(ts_bg, 0, (size_t)TS_W * TS_H * 2);
+    s_clk_base = (uint16_t *)heap_caps_malloc((size_t)TS_W * TS_H * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_clk_base) {
+        ESP_LOGW(TAG, "clock base cache alloc failed: will rebuild dimmed bg on every bake");
+    }
+    s_clk_base_theme = -1;
+    s_clk_base_lvl = -1;
     fx_init();
     ts_rng = (uint32_t)esp_timer_get_time() ^ 0x9E3779B9u;
     if (ts_rng == 0) {
@@ -2216,12 +2620,17 @@ esp_err_t ts_init(void)
     s_tf_rt = 0.0f;
     s_hud_on = false;
     s_paused = false;
-    cfg_load(); /* 读取上次主题/昼夜/日长/轮换（无则默认） */
+    cfg_load(); /* 读取上次主题/昼夜/日长/轮换/内容/表盘/时间（无则默认） */
     s_ready = true;
     apply_theme(s_theme_idx);
     s_cfg_ready = true;
-    ESP_LOGI(TAG, "scene ready: theme=%s (%s), day=%.0fs tod=%.2f, rotate=%.0fs/%s",
-             s_theme->id, s_theme->name, s_day_sec, s_tod, s_rot_sec, s_rot_en ? "on" : "off");
+    if (s_content == CONTENT_CLOCK && !s_time_valid) {
+        ESP_LOGW(TAG, "clock: time not set (use 'time set ...' or tools/time_sync.py)");
+        ts_hud_show("时间未设置");
+    }
+    ESP_LOGI(TAG, "scene ready: theme=%s (%s), day=%.0fs tod=%.2f, rotate=%.0fs/%s, content=%s, style=%s, time=%s",
+             s_theme->id, s_theme->name, s_day_sec, s_tod, s_rot_sec, s_rot_en ? "on" : "off",
+             ts_content_id(s_content), clk_style_id(s_cstyle), s_time_valid ? "valid" : "unset");
     return ESP_OK;
 }
 
@@ -2387,6 +2796,223 @@ void ts_get_stats(ts_stats_t *out)
     out->food = nf;
     out->eaten = s_food_eaten;
     out->paused = s_paused ? 1 : 0;
+    out->content_idx = s_content;
+    strncpy(out->content, ts_content_id(s_content), sizeof(out->content) - 1);
+    out->clock_style_idx = s_cstyle;
+    strncpy(out->clock_style, ts_clock_style_id(s_cstyle), sizeof(out->clock_style) - 1);
+    out->clk_hh = s_clk_hh;
+    out->clk_mm = s_clk_mm;
+    out->clk_ss = s_clk_ss;
+    out->time_valid = s_time_valid ? 1 : 0;
+    out->ctod = s_ctod ? 1 : 0;
+    out->clk_bakes = s_clk_bakes;
+}
+
+/* ---------- M3.14 内容 / 表盘切换与时钟页渲染 ---------- */
+static void apply_content(int idx)
+{
+    if (idx < 0 || idx >= N_CONTENTS) {
+        idx = 0;
+    }
+    bool was_clock = (s_content == CONTENT_CLOCK);
+    bool now_clock = (idx == CONTENT_CLOCK);
+    if (now_clock && !was_clock && s_ctod && !s_vtod_saved) {
+        s_vtod = s_tod;
+        s_vtod_saved = true;
+    }
+    if (!now_clock && was_clock && s_vtod_saved) {
+        s_tod = s_vtod;
+        s_vtod_saved = false;
+    }
+    s_content = idx;
+    s_blevel = -1;
+    s_full = true;
+    s_nprev = 0;
+    s_ncur = 0;
+    s_tf_down = false;
+    s_tf_hold = 0.0f;
+    s_clk_need_bake = true;
+    s_clk_baked_style = -1;
+    s_clk_baked_yday = -2;
+    s_clk_last_hh = -1;
+    s_clk_last_mm = -1;
+    s_clk_last_ss = -1;
+    s_rot_t0 = esp_timer_get_time();
+    if (now_clock && !s_time_valid) {
+        ESP_LOGW(TAG, "clock: time not set (use 'time set ...' or tools/time_sync.py)");
+        ts_hud_show("时间未设置");
+    } else {
+        char hb[48];
+        snprintf(hb, sizeof(hb), "内容 %d/%d %s", idx + 1, N_CONTENTS, k_contents[idx].name);
+        ts_hud_show(hb);
+    }
+    cfg_save();
+    ESP_LOGI(TAG, "content [%d] %s (%s)%s", idx, k_contents[idx].id, k_contents[idx].name,
+             now_clock ? (s_time_valid ? "" : " [time unset]") : "");
+}
+
+static void apply_style(int idx)
+{
+    if (idx < 0 || idx >= CLK_STYLE_COUNT) {
+        idx = 0;
+    }
+    s_cstyle = idx;
+    s_clk_need_bake = true;
+    s_clk_baked_style = -1;
+    cfg_save();
+    if (s_content == CONTENT_CLOCK) {
+        char hb[48];
+        snprintf(hb, sizeof(hb), "表盘 %d/%d %s", idx + 1, CLK_STYLE_COUNT, clk_style_name(idx));
+        ts_hud_show(hb);
+    }
+    ESP_LOGI(TAG, "clock style [%d] %s (%s)", idx, clk_style_id(idx), clk_style_name(idx));
+}
+
+/* 帧率/阶段耗时统计（1 秒窗口）——水族馆与时钟页共用 */
+static void scene_stats_tick(int64_t step_t0)
+{
+    float step_ms = (float)(esp_timer_get_time() - step_t0) / 1000.0f;
+    s_step_ms += (step_ms - s_step_ms) * 0.05f;
+    int64_t now = esp_timer_get_time();
+    if (s_fps_t0 == 0) {
+        s_fps_t0 = now;
+    }
+    s_frames++;
+    int64_t el = now - s_fps_t0;
+    if (el >= 1000000) {
+        s_fps = (float)s_frames * 1000000.0f / (float)el;
+        for (int i = 0; i < PH_N; i++) {
+            s_phase_ms[i] = (s_frames > 0) ? (float)s_acc_t[i] / 1000.0f / (float)s_frames : 0.0f;
+            s_acc_t[i] = 0;
+        }
+        s_bg_builds = 0;
+        s_clk_bakes = 0;
+        s_frames = 0;
+        s_fps_t0 = now;
+    }
+}
+
+static void clock_dim_bg(int b256)
+{
+    size_t n = (size_t)TS_W * TS_H;
+    for (size_t i = 0; i < n; i++) {
+        ts_bg[i] = ts_dim565(ts_bg[i], b256);
+    }
+}
+
+static void clock_maybe_persist(void)
+{
+    if (!s_time_valid) {
+        return;
+    }
+    int64_t now_ms = esp_timer_get_time() / 1000;
+    if (now_ms - s_epoch_save_ms >= EPOCH_SAVE_MS) {
+        s_epoch_save_ms = now_ms;
+        time_persist_epoch();
+    }
+}
+
+/* 时钟页：事件驱动（秒变/烘焙/HUD/触摸反馈才渲染），复用 ts_bg 静态层 + 指针逐帧还原 */
+static void clock_step(float dt, int64_t step_t0)
+{
+    clk_tm_t tm;
+    bool have = clk_local(&tm);
+    if (have && s_ctod) {
+        if (!s_vtod_saved) {
+            s_vtod = s_tod;
+            s_vtod_saved = true;
+        }
+        s_tod = (float)(tm.hh * 3600 + tm.mm * 60 + tm.ss) / 86400.0f;
+    } else if (have) {
+        s_tod += dt / s_day_sec;
+        if (s_tod >= 1.0f) {
+            s_tod -= floorf(s_tod);
+        }
+    } else {
+        /* 未校时：展示位固定 10:10，背景亮度也固定在 10:10 对应档位，避免虚拟时钟漂移导致周期性重烘 */
+        s_tod = (10.0f * 3600.0f + 10.0f * 60.0f) / 86400.0f;
+    }
+    int hh = have ? tm.hh : 10;
+    int mm = have ? tm.mm : 10;
+    int ss = have ? tm.ss : 0;
+    s_clk_hh = hh;
+    s_clk_mm = mm;
+    s_clk_ss = ss;
+    int yday = have ? tm.yday : -1;
+    int lvl = (int)(b_of_tod(s_tod) * 31.0f + 0.5f);
+    if (lvl < 0) {
+        lvl = 0;
+    }
+    if (lvl > 31) {
+        lvl = 31;
+    }
+
+    bool need_bake = (lvl != s_blevel) || s_clk_need_bake || (yday != s_clk_baked_yday) ||
+                     (s_cstyle != s_clk_baked_style);
+    if (need_bake) {
+        int64_t t0 = esp_timer_get_time();
+        bool base_hit = (s_clk_base && s_clk_base_theme == s_theme_idx && s_clk_base_lvl == lvl);
+        if (base_hit) {
+            memcpy(ts_bg, s_clk_base, (size_t)TS_W * TS_H * 2);
+        } else {
+            s_theme->build_bg(lvl);
+            bg_finish(lvl);
+            clock_dim_bg(CLK_DIM256);
+            if (s_clk_base) {
+                memcpy(s_clk_base, ts_bg, (size_t)TS_W * TS_H * 2);
+                s_clk_base_theme = s_theme_idx;
+                s_clk_base_lvl = lvl;
+            }
+        }
+        int64_t tb = esp_timer_get_time();
+        clk_face_bake(s_cstyle, have ? tm.year : 0, have ? tm.mon : 0, have ? tm.mday : 0, have);
+        int64_t t1 = esp_timer_get_time();
+        s_blevel = lvl;
+        s_clk_baked_style = s_cstyle;
+        s_clk_baked_yday = yday;
+        s_clk_need_bake = false;
+        s_full = true;
+        s_bg_builds++;
+        s_clk_bakes++;
+        s_acc_t[PH_BG] += t1 - t0;
+        ESP_LOGI(TAG, "clock bake: style=%d:%s lvl=%d total=%ld ms (base=%ld%s face=%ld)", s_cstyle,
+                 clk_style_id(s_cstyle), lvl, (long)((t1 - t0) / 1000), (long)((tb - t0) / 1000),
+                 base_hit ? " hit" : " rebuild", (long)((t1 - tb) / 1000));
+    }
+
+    bool tchg = (hh != s_clk_last_hh || mm != s_clk_last_mm || ss != s_clk_last_ss);
+    bool need = s_full || tchg || s_hud_on || s_tf_down || s_tf_rip;
+    if (!need) {
+        clock_maybe_persist();
+        return;
+    }
+    if (s_full) {
+        memcpy(ts_fb, ts_bg, (size_t)TS_W * TS_H * 2);
+        tr_invalidate();
+        s_full = false;
+        s_nprev = 0;
+    } else {
+        for (int i = 0; i < s_nprev; i++) {
+            restore_rect(&s_prev[i]);
+        }
+    }
+    s_ncur = 0;
+    s_overflow = false;
+    clk_face_draw(s_cstyle, hh, mm, ss, have);
+    draw_touch_fx(dt);
+    hud_draw(dt);
+    if (s_overflow) {
+        s_full = true;
+    }
+    int n = s_ncur;
+    memcpy(s_prev, s_cur, (size_t)n * sizeof(rect_t));
+    s_nprev = n;
+    s_ncur = 0;
+    s_clk_last_hh = hh;
+    s_clk_last_mm = mm;
+    s_clk_last_ss = ss;
+    scene_stats_tick(step_t0);
+    clock_maybe_persist();
 }
 
 void ts_step(float dt)
@@ -2413,12 +3039,33 @@ void ts_step(float dt)
             cfg_save(); /* ts_cfg_reset 等把主题指回当前主题时也要落盘 */
         }
     }
+    /* 内容 / 表盘切换（上/下滑、长按、控制台请求） */
+    int cpend = s_content_pending;
+    if (cpend >= 0) {
+        s_content_pending = -1;
+        if (cpend != s_content) {
+            apply_content(cpend);
+        }
+    }
+    int spend = s_cstyle_pending;
+    if (spend >= 0) {
+        s_cstyle_pending = -1;
+        if (spend != s_cstyle) {
+            apply_style(spend);
+        }
+    }
     /* 定时轮换（现实时间，暂停不影响切换） */
     if (s_rot_en && s_rot_sec > 0.0f) {
         int64_t now_us = esp_timer_get_time();
         if ((float)(now_us - s_rot_t0) >= s_rot_sec * 1000000.0f) {
             apply_theme((s_theme_idx + 1) % N_THEMES);
         }
+    }
+
+    /* 时钟内容：事件驱动静态表盘路径（水族馆路径完全不变） */
+    if (s_content == CONTENT_CLOCK) {
+        clock_step(dt, step_t0);
+        return;
     }
 
     float sim_dt = s_paused ? 0.0f : dt;
@@ -2558,24 +3205,6 @@ void ts_step(float dt)
     s_nprev = n;
     s_ncur = 0;
 
-    /* 帧率统计（1 秒窗口） */
-    float step_ms = (float)(esp_timer_get_time() - step_t0) / 1000.0f;
-    s_step_ms += (step_ms - s_step_ms) * 0.05f;
-
-    int64_t now = esp_timer_get_time();
-    if (s_fps_t0 == 0) {
-        s_fps_t0 = now;
-    }
-    s_frames++;
-    int64_t el = now - s_fps_t0;
-    if (el >= 1000000) {
-        s_fps = (float)s_frames * 1000000.0f / (float)el;
-        for (int i = 0; i < PH_N; i++) {
-            s_phase_ms[i] = (s_frames > 0) ? (float)s_acc_t[i] / 1000.0f / (float)s_frames : 0.0f;
-            s_acc_t[i] = 0;
-        }
-        s_bg_builds = 0;
-        s_frames = 0;
-        s_fps_t0 = now;
-    }
+    /* 帧率与分阶段耗时统计（1 秒窗口） */
+    scene_stats_tick(step_t0);
 }

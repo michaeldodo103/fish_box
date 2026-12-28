@@ -304,9 +304,11 @@ static int cmd_scene(int argc, char **argv)
     ts_get_stats(&st);
     tr_flush_stats_t fs;
     tr_get_flush_stats(&fs);
-    printf("scene: fps=%.1f tod=%.3f (0=midnight 0.5=noon) level=%d/31 day=%.0fs fish=%d bubbles=%d weeds=%d theme=%d:%s rotate=%.0fs/%s food=%d eaten=%d paused=%d\n",
+    printf("scene: fps=%.1f tod=%.3f (0=midnight 0.5=noon) level=%d/31 day=%.0fs fish=%d bubbles=%d weeds=%d theme=%d:%s rotate=%.0fs/%s food=%d eaten=%d paused=%d content=%d:%s style=%d:%s time=%02d:%02d:%02d valid=%d ctod=%s bakes=%d\n",
            st.fps, st.tod, st.level, st.day_sec, st.fish, st.bubbles, st.weeds, st.theme_idx,
-           st.theme, st.rotate_sec, st.rotate_enabled ? "on" : "off", st.food, st.eaten, st.paused);
+           st.theme, st.rotate_sec, st.rotate_enabled ? "on" : "off", st.food, st.eaten, st.paused, st.content_idx,
+           st.content, st.clock_style_idx, st.clock_style, st.clk_hh, st.clk_mm, st.clk_ss, st.time_valid,
+           st.ctod ? "on" : "off", st.clk_bakes);
     printf("perf : step=%.2fms flush=%.2fms calls=%d push=%u px (%.0f%% of 360x360)\n",
            st.step_ms, fs.ms, fs.calls, (unsigned)fs.px,
            (float)fs.px * 100.0f / (float)(LCD_H_RES * LCD_V_RES));
@@ -452,6 +454,158 @@ static int cmd_bg(int argc, char **argv)
     return cmd_theme(argc, argv);
 }
 
+static int cmd_content(int argc, char **argv)
+{
+    int n = ts_content_count();
+    if (argc == 1) {
+        int cur = ts_content_idx();
+        printf("contents: %d (active=[%d] %s)\n", n, cur, ts_content_id(cur));
+        for (int i = 0; i < n; i++) {
+            printf("  [%d] %-8s %s%s\n", i, ts_content_id(i), ts_content_name(i), i == cur ? " *" : "");
+        }
+        return 0;
+    }
+    const char *a = argv[1];
+    if (strcmp(a, "next") == 0) {
+        ts_content_step(1);
+        printf("content: switching to next\n");
+        return 0;
+    }
+    if (strcmp(a, "prev") == 0) {
+        ts_content_step(-1);
+        printf("content: switching to prev\n");
+        return 0;
+    }
+    int idx = -1;
+    char *end = NULL;
+    long v = strtol(a, &end, 10);
+    if (*a && end && *end == '\0') {
+        idx = (int)v;
+    } else {
+        idx = ts_content_find(a);
+    }
+    if (idx < 0 || idx >= n) {
+        printf("content: unknown '%s' (0..%d or 'content' to list)\n", a, n - 1);
+        return 1;
+    }
+    esp_err_t err = ts_content_set(idx);
+    if (err != ESP_OK) {
+        printf("content: switch failed: %s\n", esp_err_to_name(err));
+        return 1;
+    }
+    printf("content: switching to [%d] %s (%s)\n", idx, ts_content_id(idx), ts_content_name(idx));
+    return 0;
+}
+
+static int cmd_clock(int argc, char **argv)
+{
+    int n = ts_clock_style_count();
+    if (argc == 1 || (strcmp(argv[1], "style") == 0 && argc == 2)) {
+        ts_stats_t st;
+        ts_get_stats(&st);
+        char tbuf[48];
+        ts_time_format(tbuf, sizeof(tbuf));
+        printf("clock: content=%d:%s style=[%d]%s:%s time='%s' valid=%d ctod=%s\n", st.content_idx, st.content,
+               st.clock_style_idx, ts_clock_style_id(st.clock_style_idx), ts_clock_style_name(st.clock_style_idx),
+               tbuf, st.time_valid, ts_clock_tod_sync() ? "on" : "off");
+        for (int i = 0; i < n; i++) {
+            printf("  [%d] %-14s %s%s\n", i, ts_clock_style_id(i), ts_clock_style_name(i),
+                   i == st.clock_style_idx ? " *" : "");
+        }
+        return 0;
+    }
+    if (strcmp(argv[1], "style") == 0) {
+        const char *a = argv[2];
+        if (strcmp(a, "next") == 0) {
+            ts_clock_style_step(1);
+            printf("clock: style -> next\n");
+            return 0;
+        }
+        if (strcmp(a, "prev") == 0) {
+            ts_clock_style_step(-1);
+            printf("clock: style -> prev\n");
+            return 0;
+        }
+        int idx = -1;
+        char *end = NULL;
+        long v = strtol(a, &end, 10);
+        if (*a && end && *end == '\0') {
+            idx = (int)v;
+        } else {
+            for (int i = 0; i < n; i++) {
+                if (strcmp(ts_clock_style_id(i), a) == 0) {
+                    idx = i;
+                    break;
+                }
+            }
+        }
+        if (idx < 0 || idx >= n) {
+            printf("clock: unknown style '%s' (0..%d or 'clock' to list)\n", a, n - 1);
+            return 1;
+        }
+        esp_err_t err = ts_clock_style_set(idx);
+        if (err != ESP_OK) {
+            printf("clock: style switch failed: %s\n", esp_err_to_name(err));
+            return 1;
+        }
+        printf("clock: style switching to [%d] %s (%s)\n", idx, ts_clock_style_id(idx), ts_clock_style_name(idx));
+        return 0;
+    }
+    if (strcmp(argv[1], "tod") == 0) {
+        if (argc < 3) {
+            printf("clock tod sync: %s (use 'clock tod on|off')\n", ts_clock_tod_sync() ? "on" : "off");
+            return 0;
+        }
+        const char *a = argv[2];
+        if (strcmp(a, "on") == 0 || strcmp(a, "1") == 0) {
+            ts_clock_set_tod_sync(true);
+        } else if (strcmp(a, "off") == 0 || strcmp(a, "0") == 0) {
+            ts_clock_set_tod_sync(false);
+        } else {
+            printf("clock tod: use on|off\n");
+            return 1;
+        }
+        printf("clock tod sync: %s\n", ts_clock_tod_sync() ? "on" : "off");
+        return 0;
+    }
+    printf("clock: use 'clock', 'clock style [idx|id|next|prev]', 'clock tod on|off'\n");
+    return 1;
+}
+
+static int cmd_time(int argc, char **argv)
+{
+    if (argc >= 2 && strcmp(argv[1], "set") == 0) {
+        bool ok = false;
+        if (argc == 3) {
+            char *end = NULL;
+            long long v = strtoll(argv[2], &end, 10);
+            if (*argv[2] && end && *end == '\0') {
+                ok = ts_time_set_epoch((int64_t)v);
+            } else {
+                printf("time set: invalid epoch '%s' (use 'time set <epoch>' or 'time set YYYY-MM-DD HH:MM:SS')\n",
+                       argv[2]);
+                return 1;
+            }
+        } else if (argc >= 4) {
+            int Y, M, D, h, m, s;
+            if (sscanf(argv[2], "%d-%d-%d", &Y, &M, &D) == 3 && sscanf(argv[3], "%d:%d:%d", &h, &m, &s) == 3) {
+                ok = ts_time_set_local(Y, M, D, h, m, s);
+            }
+        } else {
+            printf("time set: use 'time set <epoch>' or 'time set YYYY-MM-DD HH:MM:SS'\n");
+            return 1;
+        }
+        if (!ok) {
+            printf("time set: failed (bad value or out of range)\n");
+            return 1;
+        }
+    }
+    char tbuf[48];
+    bool v = ts_time_format(tbuf, sizeof(tbuf));
+    printf("time: %s valid=%d epoch=%lld (local clock UTC+8)\n", tbuf, v ? 1 : 0, (long long)ts_time_now());
+    return 0;
+}
+
 static int cmd_gesture(int argc, char **argv)
 {
     if (argc == 1) {
@@ -467,7 +621,7 @@ static int cmd_gesture(int argc, char **argv)
         printf("hud: shown\n");
         return 0;
     }
-    printf("gesture: use 'gesture', 'gesture sim <tap|double|long|left|right|up|down>', 'gesture hud [text]'\n");
+    printf("gesture: use 'gesture', 'gesture sim <tap|double|long|left|right|up|down>', 'gesture hud [text]' (clock: long=next style, tap=time hud, up/down=content)\n");
     return 0;
 }
 
@@ -497,7 +651,7 @@ static int cmd_cfg(int argc, char **argv)
     if (argc > 1) {
         if (strcmp(argv[1], "reset") == 0) {
             ts_cfg_reset();
-            printf("cfg: nvs erased, defaults restored (theme 0, tod 0.42, day 600s, rotate 600s on)\n");
+            printf("cfg: nvs erased, defaults restored (theme 0, tod 0.42, day 600s, rotate 600s on, content aquarium, style 0, ctod on, time unset)\n");
             return 0;
         }
         printf("cfg: unknown '%s' (use 'cfg' or 'cfg reset')\n", argv[1]);
@@ -505,8 +659,9 @@ static int cmd_cfg(int argc, char **argv)
     }
     ts_stats_t st;
     ts_get_stats(&st);
-    printf("cfg: nvs 'fishbox' (auto-saved on change) theme=%d:%s tod=%.3f day=%.0fs rotate=%.0fs/%s\n",
-           st.theme_idx, st.theme, st.tod, st.day_sec, st.rotate_sec, st.rotate_enabled ? "on" : "off");
+    printf("cfg: nvs 'fishbox' (auto-saved on change) theme=%d:%s tod=%.3f day=%.0fs rotate=%.0fs/%s content=%d:%s style=%d:%s ctod=%s\n",
+           st.theme_idx, st.theme, st.tod, st.day_sec, st.rotate_sec, st.rotate_enabled ? "on" : "off",
+           st.content_idx, st.content, st.clock_style_idx, st.clock_style, st.ctod ? "on" : "off");
     printf("     use 'cfg reset' to erase nvs and restore defaults\n");
     return 0;
 }
@@ -541,6 +696,9 @@ static const esp_console_cmd_t s_cmds[] = {
     {.command = "day", .help = "Set virtual day length in seconds: day [10..86400]", .func = &cmd_day},
     {.command = "theme", .help = "List/switch tank backgrounds (alias: bg): theme [idx|id|next]", .func = &cmd_theme},
     {.command = "bg", .help = "Background alias of theme: bg [idx|id|next]", .func = &cmd_bg},
+    {.command = "content", .help = "Switch content (aquarium/clock): content [idx|id|next|prev]", .func = &cmd_content},
+    {.command = "clock", .help = "Clock face: clock [style [idx|id|next|prev]|tod on|off]", .func = &cmd_clock},
+    {.command = "time", .help = "Show/set clock: time | time set <epoch> | time set YYYY-MM-DD HH:MM:SS", .func = &cmd_time},
     {.command = "gesture", .help = "Gesture info/sim: gesture [sim <tap|double|long|left|right|up|down>|hud [text]]", .func = &cmd_gesture},
     {.command = "rotate", .help = "Auto background rotation: rotate [sec|off] (default 600s)", .func = &cmd_rotate},
     {.command = "feed", .help = "Drop food: feed [n] or feed x y [n]", .func = &cmd_feed},

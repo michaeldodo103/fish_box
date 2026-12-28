@@ -38,6 +38,15 @@ typedef struct {
     int food;        /* 水中剩余食物颗粒 */
     int eaten;       /* 累计被吃掉的食物颗粒（本次上电） */
     int paused;      /* 1=暂停（鱼/气泡/食物/时钟停住，仍渲染） */
+    /* M3.14 内容（水族馆/时钟）与时间 */
+    int content_idx; /* 0=aquarium 1=clock */
+    char content[12];
+    int clock_style_idx;
+    char clock_style[16];
+    int clk_hh, clk_mm, clk_ss; /* 当前时钟读数（未校时固定 10:10:00） */
+    int time_valid;             /* 1=已校时 */
+    int ctod;                   /* 1=时钟页背景昼夜跟随真实时间 */
+    int clk_bakes;              /* 当前统计窗口内时钟静态层烘焙次数 */
 } ts_stats_t;
 
 esp_err_t ts_init(void);
@@ -90,8 +99,37 @@ void ts_set_paused(bool paused);
 bool ts_is_paused(void);
 /* 诊断用：关闭/恢复场景渲染（off 时 ts_step 不绘制也不标脏，屏幕静止） */
 void ts_set_render(bool on);
-/* 清除 NVS 设置并回默认（theme 0 / tod 0.42 / day 600 / rotate 600 on） */
+/* 清除 NVS 设置并回默认（theme 0 / tod 0.42 / day 600 / rotate 600 on / content 0 / cstyle 0 / ctod on / 时间无效） */
 esp_err_t ts_cfg_reset(void);
+
+/* ---- M3.14 内容轴（上/下滑切换：0 aquarium 水族馆 / 1 clock 时钟） ---- */
+int ts_content_count(void);
+const char *ts_content_id(int idx);
+const char *ts_content_name(int idx);
+int ts_content_find(const char *id);
+int ts_content_idx(void);
+esp_err_t ts_content_set(int idx);
+void ts_content_step(int dir); /* dir>0 下一个 / dir<0 上一个（循环） */
+bool ts_content_is_clock(void);
+
+/* ---- M3.14 时钟表盘（4 款去标识化经典腕表风格） ---- */
+int ts_clock_style_count(void);
+const char *ts_clock_style_id(int idx);
+const char *ts_clock_style_name(int idx);
+int ts_clock_style_idx(void);
+esp_err_t ts_clock_style_set(int idx);
+void ts_clock_style_step(int dir);
+void ts_clock_set_tod_sync(bool on); /* 时钟页背景昼夜是否跟随真实时间 */
+bool ts_clock_tod_sync(void);
+bool ts_clock_idle(void); /* 时钟页且无 HUD/触摸反馈：调用方可让出 CPU */
+
+/* ---- M3.14 时间源（UTC epoch 秒；本地时区固定 UTC+8，纯算术不依赖 TZ） ---- */
+bool ts_time_valid(void);
+int64_t ts_time_now(void); /* 未校时返回 0 */
+bool ts_time_set_epoch(int64_t epoch);
+bool ts_time_set_local(int year, int mon, int mday, int hh, int mm, int ss);
+bool ts_time_format(char *buf, int n); /* 本地 "YYYY-MM-DD HH:MM:SS CST+8 (Mon)"；未校时返回 false */
+void ts_time_civil(int *year, int *mon, int *mday, int *hh, int *mm, int *ss, int *wday);
 
 #ifdef __cplusplus
 }

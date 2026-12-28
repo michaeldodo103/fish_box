@@ -1,0 +1,1364 @@
+#include "clock_face.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+
+#include "tank_scene_internal.h"
+#include "tank_theme.h"
+
+#define CF_TAG "clock_face"
+
+/*
+ * M3.14 表盘绘制：与 tools/clock_face_preview.py 同一套坐标/颜色/半径表。
+ * 性能设计（ESP32-S3 FPU 无硬件除法/开方/取整，sqrtf/floorf/... 都是库调用）：
+ *  - 逐像素只在 RGB565 空间做整数运算；
+ *  - 径向渐变查 r4 = 4*r² 表；行/列相关项提到循环外；
+ *  - 圆/环/等宽胶囊用平方距离线性化近似覆盖率，不逐像素开方；
+ *  - 圆角方形/八边形用整数 SDF（仅圆角处快速开方）；ribbed 合并为单遍扫描；
+ *  - 翡翠盘放射纹映射表首次烘焙时一次性生成（PSRAM），之后逐像素查表。
+ */
+
+#define CF_W TS_W
+#define CF_H TS_H
+#define CF_CX 180.0f
+#define CF_CY 180.0f
+#define CF_PI 3.14159265f
+
+#define CF_RLUT_N 1920 /* 覆盖 r ≤ 175 px（索引 = r4 >> 6 = r² / 16） */
+
+typedef struct {
+    float x, y;
+} pt_t;
+
+typedef struct {
+    const char *id;
+    const char *name;
+} clk_style_desc_t;
+
+static const clk_style_desc_t k_styles[CLK_STYLE_COUNT] = {
+    {"emerald_diver", "翡翠潜水"},
+    {"panda_chrono", "熊猫计时"},
+    {"octagon_sport", "八角运动"},
+    {"ribbed_sport", "横纹运动"},
+};
+
+const char *clk_style_id(int idx)
+{
+    return (idx >= 0 && idx < CLK_STYLE_COUNT) ? k_styles[idx].id : "?";
+}
+
+const char *clk_style_name(int idx)
+{
+    return (idx >= 0 && idx < CLK_STYLE_COUNT) ? k_styles[idx].name : "?";
+}
+
+int clk_style_find(const char *id)
+{
+    if (!id) {
+        return -1;
+    }
+    for (int i = 0; i < CLK_STYLE_COUNT; i++) {
+        if (strcmp(k_styles[i].id, id) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/* ---------------- RGB888 工具（仅 LUT 预计算用） ---------------- */
+static inline int cl255(int v)
+{
+    return v < 0 ? 0 : (v > 255 ? 255 : v);
+}
+
+static inline uint32_t mk_rgb(int r, int g, int b)
+{
+    return ((uint32_t)cl255(r) << 16) | ((uint32_t)cl255(g) << 8) | (uint32_t)cl255(b);
+}
+
+static inline uint16_t c565(uint32_t rgb)
+{
+    int r = (int)((rgb >> 16) & 0xFF), g = (int)((rgb >> 8) & 0xFF), b = (int)(rgb & 0xFF);
+    return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+}
+
+static inline uint16_t rgb565(int r, int g, int b)
+{
+    return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+}
+
+static inline uint32_t mix_rgb(uint32_t a, uint32_t b, float t)
+{
+    if (t <= 0.0f) {
+        return a;
+    }
+    if (t >= 1.0f) {
+        return b;
+    }
+    int ar = (int)((a >> 16) & 255), ag = (int)((a >> 8) & 255), ab = (int)(a & 255);
+    int br = (int)((b >> 16) & 255), bg = (int)((b >> 8) & 255), bb = (int)(b & 255);
+    return mk_rgb((int)(ar + (br - ar) * t + 0.5f), (int)(ag + (bg - ag) * t + 0.5f),
+                  (int)(ab + (bb - ab) * t + 0.5f));
+}
+
+static inline uint32_t mul_rgb(uint32_t c, float k)
+{
+    return mk_rgb((int)(((c >> 16) & 255) * k + 0.5f), (int)(((c >> 8) & 255) * k + 0.5f),
+                  (int)((c & 255) * k + 0.5f));
+}
+
+static inline float clampf(float v, float lo, float hi)
+{
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+/* ---------------- RGB565 逐像素整数运算 ---------------- */
+static inline uint16_t pk565(int r, int g, int b)
+{
+    r = r < 0 ? 0 : (r > 31 ? 31 : r);
+    g = g < 0 ? 0 : (g > 63 ? 63 : g);
+    b = b < 0 ? 0 : (b > 31 ? 31 : b);
+    return (uint16_t)((r << 11) | (g << 5) | b);
+}
+
+/* 565 线性插值 t 0..256 */
+static inline uint16_t mix565(uint16_t a, uint16_t b, int t)
+{
+    if (t <= 0) {
+        return a;
+    }
+    if (t >= 256) {
+        return b;
+    }
+    int it = 256 - t;
+    return pk565(((((a >> 11) & 0x1F) * it + ((b >> 11) & 0x1F) * t + 128) >> 8),
+                 ((((a >> 5) & 0x3F) * it + ((b >> 5) & 0x3F) * t + 128) >> 8),
+                 (((a & 0x1F) * it + (b & 0x1F) * t + 128) >> 8));
+}
+
+/* 565 乘 k256/256（k256 可略大于 256） */
+static inline uint16_t mul565(uint16_t c, int k256)
+{
+    return pk565((((c >> 11) & 0x1F) * k256 + 128) >> 8, (((c >> 5) & 0x3F) * k256 + 128) >> 8,
+                 ((c & 0x1F) * k256 + 128) >> 8);
+}
+
+/* 565 加 RGB888 偏移量（等价于在 888 空间相加后再转 565） */
+static inline uint16_t add565(uint16_t c, int dr888, int dg888, int db888)
+{
+    if (dr888 < 0) {
+        dr888 = 0;
+    }
+    if (dg888 < 0) {
+        dg888 = 0;
+    }
+    if (db888 < 0) {
+        db888 = 0;
+    }
+    return pk565((((c >> 11) & 0x1F) + ((dr888 * 31) >> 8)), (((c >> 5) & 0x3F) + ((dg888 * 63) >> 8)),
+                 ((c & 0x1F) + ((db888 * 31) >> 8)));
+}
+
+/* 565 目标缓冲 alpha 混合（a 0..256）；a>=256 直接写，不读旧值 */
+static inline void bl_px(uint16_t *p, uint16_t c, int a)
+{
+    if (a <= 0) {
+        return;
+    }
+    if (a >= 256) {
+        *p = c;
+        return;
+    }
+    uint16_t d = *p;
+    int ia = 256 - a;
+    int r = (((d >> 11) & 0x1F) * ia + ((c >> 11) & 0x1F) * a) >> 8;
+    int g = (((d >> 5) & 0x3F) * ia + ((c >> 5) & 0x3F) * a) >> 8;
+    int b = ((d & 0x1F) * ia + (c & 0x1F) * a) >> 8;
+    *p = (uint16_t)((r << 11) | (g << 5) | b);
+}
+
+/* ---------------- 快速浮点近似（无库调用） ---------------- */
+static inline float fast_rcp(float x)
+{
+    union {
+        float f;
+        uint32_t i;
+    } u;
+    u.f = x;
+    u.i = 0x7EF311C3u - u.i;
+    float r = u.f;
+    r = r * (2.0f - x * r);
+    r = r * (2.0f - x * r);
+    return r;
+}
+
+static inline float fast_sqrt(float x)
+{
+    if (x <= 0.0f) {
+        return 0.0f;
+    }
+    union {
+        float f;
+        uint32_t i;
+    } u;
+    u.f = x;
+    u.i = 0x5F3759DFu - (u.i >> 1);
+    float r = u.f;
+    float h = 0.5f * x;
+    r = r * (1.5f - h * r * r);
+    r = r * (1.5f - h * r * r);
+    return x * r;
+}
+
+static inline float fast_sin(float a)
+{
+    int k = (int)(a * 0.159154943092f); /* 硬件 trunc.s，替代 floorf 库调用 */
+    a -= 6.28318530718f * (float)k;
+    if (a > 3.14159265f) {
+        a -= 6.28318530718f;
+    } else if (a < -3.14159265f) {
+        a += 6.28318530718f;
+    }
+    float sgn = 1.0f;
+    if (a < 0.0f) {
+        a = -a;
+        sgn = -1.0f;
+    }
+    if (a > 1.5707963f) {
+        a = 3.14159265f - a;
+    }
+    float x2 = a * a;
+    return sgn * a * (1.0f - x2 * (0.16666667f - x2 * (0.00833333f - x2 * 0.0001984f)));
+}
+
+static inline float fast_atan2(float y, float x)
+{
+    float ax = fabsf(x), ay = fabsf(y);
+    float a = (ax >= ay) ? (ay * fast_rcp(ax + 1e-6f)) : (ax * fast_rcp(ay + 1e-6f));
+    float s = a * a;
+    float r = ((-0.0464964749f * s + 0.15931422f) * s - 0.327622764f) * s * a + a;
+    if (ay > ax) {
+        r = 1.57079637f - r;
+    }
+    if (x < 0.0f) {
+        r = 3.14159274f - r;
+    }
+    if (y < 0.0f) {
+        r = -r;
+    }
+    return r;
+}
+
+static inline pt_t polar(float ang_deg, float r)
+{
+    float a = ang_deg * (CF_PI / 180.0f);
+    pt_t p = {CF_CX + sinf(a) * r, CF_CY - cosf(a) * r};
+    return p;
+}
+
+/* ---------------- 整数 SDF（8 倍子像素单位，1 px = 8） ---------------- */
+/* 圆角方形：ax8/ay8 为 |8*(x+0.5-cx)|、|8*(y+0.5-cy)|，hs8/cr8 为 8*hs、8*cr；返回 8*sdf */
+static inline int rrect_s8(int ax8, int ay8, int hs8, int cr8)
+{
+    int qx = ax8 - (hs8 - cr8);
+    int qy = ay8 - (hs8 - cr8);
+    int m = qx > qy ? qx : qy;
+    int base = (m < 0 ? m : 0) - cr8;
+    if (qx <= 0) {
+        if (qy <= 0) {
+            return base;
+        }
+        return qy + base;
+    }
+    if (qy <= 0) {
+        return qx + base;
+    }
+    return (int)fast_sqrt((float)(qx * qx + qy * qy)) + base;
+}
+
+/* ---------------- 绘制原语 ---------------- */
+/* 圆盘：用 (r² - d²)/(2r) ≈ r - d 线性化覆盖率，不开方 */
+static void fill_disc(uint16_t *buf, float cx, float cy, float r, uint16_t col, int a)
+{
+    int x0 = (int)(cx - r - 1.5f), x1 = (int)(cx + r + 1.5f) + 1;
+    int y0 = (int)(cy - r - 1.5f), y1 = (int)(cy + r + 1.5f) + 1;
+    if (x0 < 0) {
+        x0 = 0;
+    }
+    if (y0 < 0) {
+        y0 = 0;
+    }
+    if (x1 > CF_W - 1) {
+        x1 = CF_W - 1;
+    }
+    if (y1 > CF_H - 1) {
+        y1 = CF_H - 1;
+    }
+    if (x0 > x1 || y0 > y1) {
+        return;
+    }
+    float r2 = r * r;
+    float inv2r = fast_rcp(2.0f * r);
+    for (int y = y0; y <= y1; y++) {
+        float dy = (float)y + 0.5f - cy;
+        float dy2 = dy * dy;
+        uint16_t *row = &buf[(size_t)y * CF_W];
+        float dx = (float)x0 + 0.5f - cx;
+        for (int x = x0; x <= x1; x++, dx += 1.0f) {
+            float cov = (r2 - (dx * dx + dy2)) * inv2r + 0.5f;
+            if (cov <= 0.0f) {
+                continue;
+            }
+            int al = cov >= 1.0f ? a : (int)(cov * (float)a + 0.5f);
+            if (al > 0) {
+                bl_px(&row[x], col, al);
+            }
+        }
+    }
+}
+
+/* 圆环：内外边界覆盖率均用平方距离线性化近似，不开方 */
+static void fill_ring(uint16_t *buf, float cx, float cy, float r0, float r1, uint16_t col, int a)
+{
+    float r1s = r1 + 1.5f;
+    float r0s = r0 - 1.5f;
+    if (r0s < 0.0f) {
+        r0s = 0.0f;
+    }
+    int x0 = (int)(cx - r1s), x1 = (int)(cx + r1s) + 1;
+    int y0 = (int)(cy - r1s), y1 = (int)(cy + r1s) + 1;
+    if (x0 < 0) {
+        x0 = 0;
+    }
+    if (y0 < 0) {
+        y0 = 0;
+    }
+    if (x1 > CF_W - 1) {
+        x1 = CF_W - 1;
+    }
+    if (y1 > CF_H - 1) {
+        y1 = CF_H - 1;
+    }
+    if (x0 > x1 || y0 > y1) {
+        return;
+    }
+    float r0_2 = r0 * r0, r1_2 = r1 * r1;
+    float r0s2 = r0s * r0s, r1s2 = r1s * r1s;
+    float inv2r0 = fast_rcp(2.0f * r0), inv2r1 = fast_rcp(2.0f * r1);
+    for (int y = y0; y <= y1; y++) {
+        float dy = (float)y + 0.5f - cy;
+        float dy2 = dy * dy;
+        uint16_t *row = &buf[(size_t)y * CF_W];
+        float dx = (float)x0 + 0.5f - cx;
+        for (int x = x0; x <= x1; x++, dx += 1.0f) {
+            float d2 = dx * dx + dy2;
+            if (d2 < r0s2 || d2 > r1s2) {
+                continue;
+            }
+            float c0 = (d2 - r0_2) * inv2r0;
+            float c1 = (r1_2 - d2) * inv2r1;
+            float cov = (c0 < c1 ? c0 : c1) + 0.5f;
+            if (cov <= 0.0f) {
+                continue;
+            }
+            int al = cov >= 1.0f ? a : (int)(cov * (float)a + 0.5f);
+            if (al > 0) {
+                bl_px(&row[x], col, al);
+            }
+        }
+    }
+}
+
+/* 胶囊（圆头线段）：等宽用平方距离线性化（无开方），锥形退回精确开方 */
+static void capsule(uint16_t *buf, float x0, float y0, float x1, float y1, float w0, float w1, uint16_t col, int a)
+{
+    float ex = x1 - x0, ey = y1 - y0;
+    float l2 = ex * ex + ey * ey;
+    float wm = (w0 > w1 ? w0 : w1) + 1.5f;
+    int bx0 = (int)((x0 < x1 ? x0 : x1) - wm) - 1, bx1 = (int)((x0 > x1 ? x0 : x1) + wm) + 1;
+    int by0 = (int)((y0 < y1 ? y0 : y1) - wm) - 1, by1 = (int)((y0 > y1 ? y0 : y1) + wm) + 1;
+    if (bx0 < 0) {
+        bx0 = 0;
+    }
+    if (by0 < 0) {
+        by0 = 0;
+    }
+    if (bx1 > CF_W - 1) {
+        bx1 = CF_W - 1;
+    }
+    if (by1 > CF_H - 1) {
+        by1 = CF_H - 1;
+    }
+    if (bx0 > bx1 || by0 > by1) {
+        return;
+    }
+    float inv = l2 > 1e-9f ? fast_rcp(l2) : 0.0f;
+    bool cw = (w0 == w1);
+    float r2c = w0 * w0;
+    float inv2r = cw ? fast_rcp(2.0f * w0) : 0.0f;
+    float dw = w1 - w0;
+    for (int y = by0; y <= by1; y++) {
+        float py = (float)y + 0.5f - y0;
+        uint16_t *row = &buf[(size_t)y * CF_W];
+        float px = (float)bx0 + 0.5f - x0;
+        float b = px * ex + py * ey;
+        for (int x = bx0; x <= bx1; x++, px += 1.0f, b += ex) {
+            float t = b * inv;
+            if (t < 0.0f) {
+                t = 0.0f;
+            } else if (t > 1.0f) {
+                t = 1.0f;
+            }
+            float qx = px - ex * t, qy = py - ey * t;
+            float d2 = qx * qx + qy * qy;
+            float cov;
+            if (cw) {
+                cov = (r2c - d2) * inv2r + 0.5f;
+            } else {
+                cov = w0 + dw * t - fast_sqrt(d2) + 0.5f;
+            }
+            if (cov <= 0.0f) {
+                continue;
+            }
+            int al = cov >= 1.0f ? a : (int)(cov * (float)a + 0.5f);
+            if (al > 0) {
+                bl_px(&row[x], col, al);
+            }
+        }
+    }
+}
+
+/* 凸多边形（顶点顺时针或逆时针均可；SDF 用边半平面近似） */
+static void poly(uint16_t *buf, const float *pts, int n, uint16_t col, int a)
+{
+    float cx = 0.0f, cy = 0.0f;
+    for (int i = 0; i < n; i++) {
+        cx += pts[i * 2];
+        cy += pts[i * 2 + 1];
+    }
+    cx /= (float)n;
+    cy /= (float)n;
+    float ax[8], ay[8], nx[8], ny[8];
+    int ne = 0;
+    for (int i = 0; i < n; i++) {
+        float x0 = pts[i * 2], y0 = pts[i * 2 + 1];
+        float x1 = pts[((i + 1) % n) * 2], y1 = pts[((i + 1) % n) * 2 + 1];
+        float ex = x1 - x0, ey = y1 - y0;
+        float l = fast_sqrt(ex * ex + ey * ey);
+        if (l < 1e-6f) {
+            continue;
+        }
+        float invl = fast_rcp(l);
+        float ux = ey * invl, uy = -ex * invl;
+        if ((x0 - cx) * ux + (y0 - cy) * uy < 0.0f) {
+            ux = -ux;
+            uy = -uy;
+        }
+        ax[ne] = x0;
+        ay[ne] = y0;
+        nx[ne] = ux;
+        ny[ne] = uy;
+        ne++;
+    }
+    float minx = pts[0], maxx = pts[0], miny = pts[1], maxy = pts[1];
+    for (int i = 1; i < n; i++) {
+        if (pts[i * 2] < minx) {
+            minx = pts[i * 2];
+        }
+        if (pts[i * 2] > maxx) {
+            maxx = pts[i * 2];
+        }
+        if (pts[i * 2 + 1] < miny) {
+            miny = pts[i * 2 + 1];
+        }
+        if (pts[i * 2 + 1] > maxy) {
+            maxy = pts[i * 2 + 1];
+        }
+    }
+    int bx0 = (int)(minx - 1.5f), bx1 = (int)(maxx + 1.5f) + 1;
+    int by0 = (int)(miny - 1.5f), by1 = (int)(maxy + 1.5f) + 1;
+    if (bx0 < 0) {
+        bx0 = 0;
+    }
+    if (by0 < 0) {
+        by0 = 0;
+    }
+    if (bx1 > CF_W - 1) {
+        bx1 = CF_W - 1;
+    }
+    if (by1 > CF_H - 1) {
+        by1 = CF_H - 1;
+    }
+    for (int y = by0; y <= by1; y++) {
+        float py = (float)y + 0.5f;
+        uint16_t *row = &buf[(size_t)y * CF_W];
+        float px = (float)bx0 + 0.5f;
+        for (int x = bx0; x <= bx1; x++, px += 1.0f) {
+            float sd = -1e9f;
+            for (int e = 0; e < ne; e++) {
+                float d = (px - ax[e]) * nx[e] + (py - ay[e]) * ny[e];
+                if (d > sd) {
+                    sd = d;
+                }
+            }
+            float cov = 0.5f - sd;
+            if (cov <= 0.0f) {
+                continue;
+            }
+            int al = cov >= 1.0f ? a : (int)(cov * (float)a + 0.5f);
+            if (al > 0) {
+                bl_px(&row[x], col, al);
+            }
+        }
+    }
+}
+
+/* 日期窗 5x7 点阵数字（缩放 2x → 10x14，两位共 22 px） */
+static const uint8_t k_dig[11][7] = {
+    {0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E}, /* 0 */
+    {0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E}, /* 1 */
+    {0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F}, /* 2 */
+    {0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E}, /* 3 */
+    {0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02}, /* 4 */
+    {0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E}, /* 5 */
+    {0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E}, /* 6 */
+    {0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08}, /* 7 */
+    {0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E}, /* 8 */
+    {0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C}, /* 9 */
+    {0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00}, /* - */
+};
+
+static int dig_index(char ch)
+{
+    if (ch >= '0' && ch <= '9') {
+        return ch - '0';
+    }
+    return ch == '-' ? 10 : -1;
+}
+
+static void draw_date(uint16_t *buf, float cx, float cy, int day, bool valid, uint16_t frame, uint16_t bg,
+                      uint16_t ink)
+{
+    int x0 = (int)(cx - 16.5f), x1 = (int)(cx + 16.5f) + 1;
+    int y0 = (int)(cy - 14.5f), y1 = (int)(cy + 14.5f) + 1;
+    if (x0 < 0) {
+        x0 = 0;
+    }
+    if (y0 < 0) {
+        y0 = 0;
+    }
+    if (x1 > CF_W - 1) {
+        x1 = CF_W - 1;
+    }
+    if (y1 > CF_H - 1) {
+        y1 = CF_H - 1;
+    }
+    for (int y = y0; y <= y1; y++) {
+        uint16_t *row = &buf[(size_t)y * CF_W];
+        for (int x = x0; x <= x1; x++) {
+            float dx = (float)x + 0.5f - cx, dy = (float)y + 0.5f - cy;
+            int ax8 = (int)(fabsf(dx) * 8.0f + 0.5f), ay8 = (int)(fabsf(dy) * 8.0f + 0.5f);
+            int s_out = rrect_s8(ax8, ay8, 112, 28); /* 14*8, 3.5*8 */
+            int cov = 128 - 32 * s_out;
+            if (cov <= 0) {
+                continue;
+            }
+            if (cov > 256) {
+                cov = 256;
+            }
+            int s_in = rrect_s8(ax8, ay8, 98, 20); /* 12.2*8≈98, 2.5*8=20 */
+            bl_px(&row[x], (s_in < -2) ? bg : frame, cov);
+        }
+    }
+    char txt[3];
+    if (valid && day >= 1 && day <= 31) {
+        snprintf(txt, sizeof(txt), "%02d", day);
+    } else {
+        snprintf(txt, sizeof(txt), "--");
+    }
+    const int scale = 2, cw = 10, gap = 2;
+    int tx0 = (int)lroundf(cx - 11.0f);
+    int ty0 = (int)lroundf(cy - 7.0f);
+    for (int i = 0; i < 2; i++) {
+        int di = dig_index(txt[i]);
+        if (di < 0) {
+            continue;
+        }
+        for (int ry = 0; ry < 7; ry++) {
+            uint8_t bits = k_dig[di][ry];
+            for (int cxi = 0; cxi < 5; cxi++) {
+                if (bits & (1u << (4 - cxi))) {
+                    int px0 = tx0 + i * (cw + gap) + cxi * scale;
+                    int py0 = ty0 + ry * scale;
+                    for (int yy = 0; yy < scale; yy++) {
+                        uint16_t *row = &buf[(size_t)(py0 + yy) * CF_W];
+                        for (int xx = 0; xx < scale; xx++) {
+                            if ((unsigned)(px0 + xx) < (unsigned)CF_W) {
+                                row[px0 + xx] = ink;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* 时标：钢底棒 + 夜光芯（沿径向 r0..r1） */
+static void bake_rect_marker(uint16_t *buf, float ang, float r0, float r1, float hw, uint16_t steel, uint16_t lume,
+                             float lume_in)
+{
+    pt_t a = polar(ang, r0), b = polar(ang, r1);
+    capsule(buf, a.x, a.y, b.x, b.y, hw, hw, steel, 256);
+    pt_t c = polar(ang, r0 + lume_in), d = polar(ang, r1 - lume_in);
+    capsule(buf, c.x, c.y, d.x, d.y, hw * 0.55f, hw * 0.55f, lume, 256);
+}
+
+/* 时标：双杆（垂直径向偏移 ±off） */
+static void bake_bar_marker(uint16_t *buf, float ang, float r0, float r1, float off, float hw, uint16_t steel,
+                            uint16_t lume)
+{
+    pt_t a = polar(ang, r0), b = polar(ang, r1);
+    float rad = ang * (CF_PI / 180.0f);
+    float px = cosf(rad), py = sinf(rad);
+    for (int s = -1; s <= 1; s += 2) {
+        float ox = px * off * (float)s, oy = py * off * (float)s;
+        capsule(buf, a.x + ox, a.y + oy, b.x + ox, b.y + oy, hw, hw, steel, 256);
+        capsule(buf, a.x + ox, a.y + oy, b.x + ox, b.y + oy, hw * 0.55f, hw * 0.55f, lume, 256);
+    }
+}
+
+/* ---------------- 预计算表 ---------------- */
+static uint16_t s_rlut[CF_RLUT_N]; /* 径向渐变（按 r4>>6 索引） */
+static int8_t s_sun[720];          /* 翡翠潜水：角度放射纹调制（0.5° 步进） */
+static int8_t *s_sunmap;           /* 翡翠潜水：放射纹映射表 360x360（PSRAM，仅首次生成） */
+static bool s_sunmap_tried;
+static uint16_t s_steel_lut[1440]; /* 八角运动：拉丝钢圈渐变（按 dx2+dy2+719 索引） */
+static int16_t s_kx[CF_W];         /* 八角运动：棋盘格纹 x 分量（含 256 缩放） */
+static uint8_t s_spec_r[CF_W], s_spec_g[CF_W], s_spec_b[CF_W]; /* 横纹运动：盘面高光列表 */
+static float s_ph[CF_W];           /* 横纹运动：钢圈纹理相位列表 */
+static float s_dxf[CF_W];          /* 列坐标浮点表 */
+static uint8_t s_oct_sp[581];      /* 八角运动：斜向高光 LUT（按 w+290 索引） */
+static int32_t s_oct_sx[CF_W];     /* 八角运动：高光 x 分量 594*dx2 */
+static int8_t s_oct_tex2[CF_W];    /* 八角运动：拉丝纹理 x 相位项 */
+static bool s_shared_inited;
+static bool s_rib_inited;
+
+static void init_shared_tables(void)
+{
+    if (s_shared_inited) {
+        return;
+    }
+    s_shared_inited = true;
+    for (int x = 0; x < CF_W; x++) {
+        float dx = (float)(2 * x - 359) * 0.5f;
+        s_dxf[x] = dx;
+        s_oct_sx[x] = 594 * (2 * x - 359);
+        s_oct_tex2[x] = (int8_t)lroundf(5.12f * fast_sin(dx * 1.7f + 0.7f));
+    }
+    for (int i = 0; i < 581; i++) {
+        float w = (float)(i - 290);
+        float u = w * (1.0f / 30.0f);
+        s_oct_sp[i] = (uint8_t)(26.0f * fast_rcp(1.0f + u * u * 1.4f) + 0.5f);
+    }
+}
+
+static void build_rlut_emerald(void)
+{
+    const uint32_t c_in = mk_rgb(11, 74, 60), c_out = mk_rgb(7, 46, 38);
+    const uint32_t c0 = mk_rgb(28, 122, 92), c1 = mk_rgb(11, 60, 46);
+    for (int i = 0; i < CF_RLUT_N; i++) {
+        float d = fast_sqrt((float)i * 16.0f + 8.0f);
+        uint32_t c;
+        if (d <= 140.6f) {
+            c = mix_rgb(c0, c1, clampf(d / 140.0f, 0.0f, 1.0f));
+        } else {
+            c = mix_rgb(c_in, c_out, clampf((d - 140.0f) / 28.0f, 0.0f, 1.0f));
+        }
+        s_rlut[i] = c565(c);
+    }
+    for (int i = 0; i < 720; i++) {
+        float a = (-180.0f + ((float)i + 0.5f) * 0.5f) * (CF_PI / 180.0f);
+        int v = (int)lroundf(14.08f * fast_sin(a * 72.0f) + 5.63f * fast_sin(a * 5.0f + 1.3f));
+        if (v > 127) {
+            v = 127;
+        } else if (v < -127) {
+            v = -127;
+        }
+        s_sun[i] = (int8_t)v;
+    }
+}
+
+/* 首次翡翠烘焙时生成整屏放射纹调制表（约 78k 像素 atan2，一次性） */
+static void ensure_sunmap(void)
+{
+    if (s_sunmap_tried) {
+        return;
+    }
+    s_sunmap_tried = true;
+    s_sunmap = (int8_t *)heap_caps_malloc((size_t)CF_W * CF_H, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_sunmap) {
+        ESP_LOGW(CF_TAG, "sunmap alloc failed: fallback to per-pixel atan2");
+        return;
+    }
+    for (int y = 0; y < CF_H; y++) {
+        int dy2 = 2 * y - 359;
+        float dy = (float)dy2 * 0.5f;
+        int8_t *m = &s_sunmap[(size_t)y * CF_W];
+        for (int x = 0; x < CF_W; x++) {
+            int dx2 = 2 * x - 359;
+            int r4 = dx2 * dx2 + dy2 * dy2;
+            if (r4 > 79073) {
+                m[x] = 0;
+                continue;
+            }
+            float a = fast_atan2(dy, (float)dx2 * 0.5f);
+            int ai = (int)((a + CF_PI) * 114.59156f);
+            if (ai < 0) {
+                ai = 0;
+            } else if (ai > 719) {
+                ai = 719;
+            }
+            m[x] = s_sun[ai];
+        }
+    }
+}
+
+static void build_rlut_panda(void)
+{
+    for (int i = 0; i < CF_RLUT_N; i++) {
+        float d = fast_sqrt((float)i * 16.0f + 8.0f);
+        uint32_t c;
+        if (d <= 140.6f) {
+            c = mix_rgb(mk_rgb(241, 239, 232), mk_rgb(217, 215, 207), clampf(d / 140.0f, 0.0f, 1.0f));
+            c = mul_rgb(c, 1.0f + 0.010f * fast_sin(d * 2.4f));
+        } else {
+            c = mix_rgb(mk_rgb(22, 24, 27), mk_rgb(13, 14, 16), clampf((d - 140.0f) / 28.0f, 0.0f, 1.0f));
+        }
+        s_rlut[i] = c565(c);
+    }
+}
+
+static void build_tables_octagon(void)
+{
+    const uint32_t d0 = mk_rgb(15, 26, 38), d1 = mk_rgb(6, 11, 18);
+    const uint32_t s0 = mk_rgb(116, 122, 128), s1 = mk_rgb(182, 188, 192);
+    for (int i = 0; i < CF_RLUT_N; i++) {
+        float d = fast_sqrt((float)i * 16.0f + 8.0f);
+        s_rlut[i] = c565(mix_rgb(d0, d1, clampf(d / 136.0f, 0.0f, 1.0f)));
+    }
+    for (int i = 0; i < 1440; i++) {
+        float s = (float)(i - 719) * 0.5f;
+        float t = clampf(s * (1.0f / (2.0f * 168.0f * 0.72f)) + 0.5f, 0.0f, 1.0f);
+        s_steel_lut[i] = c565(mix_rgb(s0, s1, t));
+    }
+    for (int x = 0; x < CF_W; x++) {
+        s_kx[x] = (int16_t)(21.76f * fast_sin(CF_PI * s_dxf[x] / 6.0f) * 256.0f);
+    }
+}
+
+static void build_rlut_ribbed(void)
+{
+    const uint32_t d0 = mk_rgb(10, 33, 64), d1 = mk_rgb(6, 20, 40);
+    for (int i = 0; i < CF_RLUT_N; i++) {
+        float d = fast_sqrt((float)i * 16.0f + 8.0f);
+        s_rlut[i] = c565(mix_rgb(d0, d1, clampf(d / 136.0f, 0.0f, 1.0f)));
+    }
+    if (!s_rib_inited) {
+        s_rib_inited = true;
+        for (int x = 0; x < CF_W; x++) {
+            float ux = s_dxf[x] / 150.0f;
+            float sp = fast_rcp(1.0f + ux * ux * 2.0f);
+            s_spec_r[x] = (uint8_t)(1.0f * sp + 0.5f);
+            s_spec_g[x] = (uint8_t)(2.5f * sp + 0.5f);
+            s_spec_b[x] = (uint8_t)(1.5f * sp + 0.5f);
+            s_ph[x] = 0.03f * fast_sin(s_dxf[x] * 0.11f);
+        }
+    }
+}
+
+/* ---------------- 静态表盘烘焙 ---------------- */
+static void bake_emerald(uint16_t *bg, int mday, bool valid)
+{
+    init_shared_tables();
+    build_rlut_emerald();
+    ensure_sunmap();
+    int iy0 = (int)floorf(CF_CY - 169.0f), iy1 = (int)ceilf(CF_CY + 169.0f);
+    if (iy0 < 0) {
+        iy0 = 0;
+    }
+    if (iy1 > CF_H - 1) {
+        iy1 = CF_H - 1;
+    }
+    for (int y = iy0; y <= iy1; y++) {
+        int dy2 = 2 * y - 359;
+        int dy4 = dy2 * dy2;
+        const int8_t *smp = s_sunmap ? &s_sunmap[(size_t)y * CF_W] : NULL;
+        uint16_t *row = &bg[(size_t)y * CF_W];
+        for (int x = 0; x < CF_W; x++) {
+            int dx2 = 2 * x - 359;
+            int r4 = dx2 * dx2 + dy4;
+            if (r4 > 113973) {
+                continue;
+            }
+            if (r4 <= 79073) { /* d <= 140.6：表盘内盘 */
+                uint16_t c = s_rlut[r4 >> 6];
+                if (smp) {
+                    c = mul565(c, 256 + (int)smp[x]);
+                } else {
+                    float a = fast_atan2((float)dy2 * 0.5f, (float)dx2 * 0.5f);
+                    int ai = (int)((a + CF_PI) * 114.59156f);
+                    if (ai < 0) {
+                        ai = 0;
+                    } else if (ai > 719) {
+                        ai = 719;
+                    }
+                    c = mul565(c, 256 + (int)s_sun[ai]);
+                }
+                int cov = 256;
+                if (r4 > 77841) {
+                    float d = fast_sqrt((float)r4) * 0.5f;
+                    float cv = 140.0f - d + 0.5f;
+                    if (cv <= 0.0f) {
+                        continue;
+                    }
+                    cov = (int)(cv * 256.0f + 0.5f);
+                }
+                bl_px(&row[x], c, cov);
+            } else if (r4 >= 80203) { /* d >= 141.6：外圈 */
+                if (r4 >= 113569) {
+                    continue;
+                }
+                uint16_t c = s_rlut[r4 >> 6];
+                int cov = 256;
+                if (r4 > 112225) {
+                    float d = fast_sqrt((float)r4) * 0.5f;
+                    float cv = 168.0f - d + 0.5f;
+                    cov = (int)(cv * 256.0f + 0.5f);
+                    if (cov <= 0) {
+                        continue;
+                    }
+                }
+                bl_px(&row[x], c, cov);
+            }
+        }
+    }
+    fill_ring(bg, CF_CX, CF_CY, 140.0f, 141.6f, rgb565(5, 26, 21), (int)(0.9f * 256.0f));
+    fill_ring(bg, CF_CX, CF_CY, 166.2f, 168.0f, rgb565(30, 96, 80), (int)(0.7f * 256.0f));
+    /* 刻度圈 60 条分钟线 + 12 点夜光珠 */
+    for (int k = 1; k < 60; k++) {
+        float ang = (float)k * 6.0f;
+        if (k % 5 == 0) {
+            pt_t a = polar(ang, 146.0f), b = polar(ang, 162.5f);
+            capsule(bg, a.x, a.y, b.x, b.y, 1.5f, 1.5f, rgb565(224, 234, 228), (int)(0.95f * 256.0f));
+        } else {
+            pt_t a = polar(ang, 150.0f), b = polar(ang, 162.0f);
+            capsule(bg, a.x, a.y, b.x, b.y, 0.75f, 0.75f, rgb565(175, 198, 188), (int)(0.65f * 256.0f));
+        }
+    }
+    pt_t pearl = polar(0.0f, 153.5f);
+    fill_disc(bg, pearl.x, pearl.y, 6.8f, rgb565(24, 92, 74), (int)(0.9f * 256.0f));
+    fill_disc(bg, pearl.x, pearl.y, 5.0f, rgb565(232, 246, 234), 256);
+    fill_disc(bg, pearl.x - 1.2f, pearl.y - 1.2f, 2.6f, rgb565(248, 255, 250), 180);
+    /* 时标 1..11（3 点让位日期窗）+ 12 点倒三角 */
+    const uint16_t steel = rgb565(200, 212, 208), lume = rgb565(207, 233, 214);
+    for (int h = 1; h < 12; h++) {
+        if (h == 3) {
+            continue;
+        }
+        bake_rect_marker(bg, (float)h * 30.0f, 108.0f, 126.0f, 4.5f, steel, lume, 1.5f);
+    }
+    pt_t t0 = polar(0.0f, 110.0f), t1 = polar(-5.6f, 132.0f), t2 = polar(5.6f, 132.0f);
+    float tp[6] = {t0.x, t0.y, t1.x, t1.y, t2.x, t2.y};
+    poly(bg, tp, 3, steel, 256);
+    t0 = polar(0.0f, 115.0f);
+    t1 = polar(-3.4f, 129.0f);
+    t2 = polar(3.4f, 129.0f);
+    float tl[6] = {t0.x, t0.y, t1.x, t1.y, t2.x, t2.y};
+    poly(bg, tl, 3, lume, 256);
+    draw_date(bg, 272.0f, 180.0f, mday, valid, rgb565(150, 160, 158), rgb565(242, 244, 241), rgb565(18, 22, 20));
+}
+
+static void bake_panda(uint16_t *bg, int mday, bool valid)
+{
+    (void)mday;
+    (void)valid;
+    init_shared_tables();
+    build_rlut_panda();
+    int iy0 = (int)floorf(CF_CY - 169.0f), iy1 = (int)ceilf(CF_CY + 169.0f);
+    if (iy0 < 0) {
+        iy0 = 0;
+    }
+    if (iy1 > CF_H - 1) {
+        iy1 = CF_H - 1;
+    }
+    for (int y = iy0; y <= iy1; y++) {
+        int dy2 = 2 * y - 359;
+        int dy4 = dy2 * dy2;
+        uint16_t *row = &bg[(size_t)y * CF_W];
+        for (int x = 0; x < CF_W; x++) {
+            int dx2 = 2 * x - 359;
+            int r4 = dx2 * dx2 + dy4;
+            if (r4 > 113973) {
+                continue;
+            }
+            if (r4 <= 79073) { /* d <= 140.6：象牙白盘面 */
+                uint16_t c = s_rlut[r4 >> 6];
+                int cov = 256;
+                if (r4 > 77841) {
+                    float d = fast_sqrt((float)r4) * 0.5f;
+                    float cv = 140.0f - d + 0.5f;
+                    if (cv <= 0.0f) {
+                        continue;
+                    }
+                    cov = (int)(cv * 256.0f + 0.5f);
+                }
+                bl_px(&row[x], c, cov);
+            } else if (r4 >= 79750) { /* d >= 141.2：黑色外圈 */
+                if (r4 >= 113569) {
+                    continue;
+                }
+                uint16_t c = s_rlut[r4 >> 6];
+                int cov = 256;
+                if (r4 > 112225) {
+                    float d = fast_sqrt((float)r4) * 0.5f;
+                    float cv = 168.0f - d + 0.5f;
+                    cov = (int)(cv * 256.0f + 0.5f);
+                    if (cov <= 0) {
+                        continue;
+                    }
+                }
+                bl_px(&row[x], c, cov);
+            }
+        }
+    }
+    fill_ring(bg, CF_CX, CF_CY, 139.0f, 141.2f, rgb565(186, 189, 187), 256);
+    fill_ring(bg, CF_CX, CF_CY, 166.4f, 168.0f, rgb565(54, 58, 62), (int)(0.7f * 256.0f));
+    /* 测速圈刻度 + 12 点小三角 */
+    for (int k = 1; k < 60; k++) {
+        float ang = (float)k * 6.0f;
+        if (k % 5 == 0) {
+            pt_t a = polar(ang, 145.0f), b = polar(ang, 162.0f);
+            capsule(bg, a.x, a.y, b.x, b.y, 1.25f, 1.25f, rgb565(228, 228, 222), (int)(0.95f * 256.0f));
+        } else {
+            pt_t a = polar(ang, 150.0f), b = polar(ang, 162.0f);
+            capsule(bg, a.x, a.y, b.x, b.y, 0.65f, 0.65f, rgb565(170, 170, 168), (int)(0.65f * 256.0f));
+        }
+    }
+    pt_t t0 = polar(0.0f, 147.0f), t1 = polar(-4.5f, 163.0f), t2 = polar(4.5f, 163.0f);
+    float tp[6] = {t0.x, t0.y, t1.x, t1.y, t2.x, t2.y};
+    poly(bg, tp, 3, rgb565(228, 228, 222), (int)(0.95f * 256.0f));
+    /* 三个黑色副盘：9 点小秒 / 6 点分计 / 3 点 24h */
+    const float sx[3] = {114.0f, 180.0f, 246.0f};
+    const float sy[3] = {180.0f, 246.0f, 180.0f};
+    for (int i = 0; i < 3; i++) {
+        fill_disc(bg, sx[i], sy[i], 31.0f, rgb565(17, 19, 21), 256);
+        fill_disc(bg, sx[i], sy[i], 20.0f, rgb565(22, 25, 28), 160);
+        fill_ring(bg, sx[i], sy[i], 30.6f, 33.2f, rgb565(165, 169, 169), 256);
+        for (int k = 0; k < 12; k++) {
+            float a = (float)k * 30.0f * (CF_PI / 180.0f);
+            float ux = sinf(a), uy = -cosf(a);
+            if (k % 3 == 0) {
+                capsule(bg, sx[i] + ux * 22.0f, sy[i] + uy * 22.0f, sx[i] + ux * 29.0f, sy[i] + uy * 29.0f, 1.35f,
+                        1.35f, rgb565(228, 226, 216), (int)(0.92f * 256.0f));
+            } else {
+                capsule(bg, sx[i] + ux * 25.0f, sy[i] + uy * 25.0f, sx[i] + ux * 29.0f, sy[i] + uy * 29.0f, 0.65f,
+                        0.65f, rgb565(200, 198, 188), (int)(0.75f * 256.0f));
+            }
+        }
+    }
+    const uint16_t steel = rgb565(146, 151, 151), lume = rgb565(242, 242, 236);
+    for (int h = 1; h < 12; h++) {
+        bake_rect_marker(bg, (float)h * 30.0f, 104.0f, 128.0f, 4.0f, steel, lume, 1.8f);
+    }
+    bake_bar_marker(bg, 0.0f, 104.0f, 128.0f, 4.3f, 3.2f, steel, lume);
+    fill_ring(bg, CF_CX, CF_CY, 139.6f, 140.6f, rgb565(96, 98, 96), (int)(0.9f * 256.0f));
+}
+
+static void bake_octagon(uint16_t *bg, int mday, bool valid)
+{
+    init_shared_tables();
+    build_tables_octagon();
+    int iy0 = (int)floorf(CF_CY - 171.0f), iy1 = (int)ceilf(CF_CY + 171.0f);
+    if (iy0 < 0) {
+        iy0 = 0;
+    }
+    if (iy1 > CF_H - 1) {
+        iy1 = CF_H - 1;
+    }
+    int ix0 = (int)floorf(CF_CX - 171.0f), ix1 = (int)ceilf(CF_CX + 171.0f);
+    if (ix0 < 0) {
+        ix0 = 0;
+    }
+    if (ix1 > CF_W - 1) {
+        ix1 = CF_W - 1;
+    }
+    for (int y = iy0; y <= iy1; y++) {
+        int dy2 = 2 * y - 359;
+        int dy4 = dy2 * dy2;
+        float dy = (float)dy2 * 0.5f;
+        int ky256 = (int)(fast_sin(CF_PI * dy / 6.0f) * 256.0f);
+        float phy = -0.35f * dy;
+        int wy = 829 * dy2 - 69632;
+        uint16_t *row = &bg[(size_t)y * CF_W];
+        for (int x = ix0; x <= ix1; x++) {
+            int dx2 = 2 * x - 359;
+            int ax2 = dx2 < 0 ? -dx2 : dx2;
+            int ay2 = dy2 < 0 ? -dy2 : dy2;
+            int mx = ax2 > ay2 ? ax2 : ay2;
+            int dg = ((ax2 + ay2) * 46341) >> 16;
+            if (dg > mx) {
+                mx = dg;
+            }
+            int cov_out256 = 39862 - 128 * mx;
+            if (cov_out256 <= 0) {
+                continue; /* s_oct > 0.5 */
+            }
+            if (cov_out256 > 256) {
+                cov_out256 = 256;
+            }
+            int r4 = dx2 * dx2 + dy4;
+            if (r4 <= 74638) { /* d <= 136.6：深蓝棋盘纹内盘 */
+                uint16_t c = s_rlut[r4 >> 6];
+                c = mul565(c, 256 + ((s_kx[x] * ky256) >> 16));
+                int covd = 256;
+                if (r4 > 73441) {
+                    float d = fast_sqrt((float)r4) * 0.5f;
+                    float cv = 136.0f - d + 0.5f;
+                    if (cv <= 0.0f) {
+                        continue;
+                    }
+                    covd = (int)(cv * 256.0f + 0.5f);
+                }
+                bl_px(&row[x], c, (cov_out256 * covd) >> 8);
+                continue;
+            }
+            if (r4 < 76729) {
+                continue; /* d < 138.5，交给内唇 fill_ring */
+            }
+            /* 拉丝钢圈 */
+            uint16_t c = s_steel_lut[(dx2 + dy2) + 719];
+            int k256 = 256 + (int)(8.96f * fast_sin(0.55f * s_dxf[x] + phy)) + s_oct_tex2[x];
+            c = mul565(c, k256);
+            int idx = ((wy + s_oct_sx[x]) >> 11) + 290;
+            if (idx < 0) {
+                idx = 0;
+            } else if (idx > 580) {
+                idx = 580;
+            }
+            int sp = s_oct_sp[idx];
+            c = add565(c, sp, sp, sp);
+            if (mx > 304) { /* s_oct > -3.0 */
+                c = add565(c, 22, 24, 26);
+            }
+            if (r4 < 79524) { /* d < 141.0：内唇阴影带 */
+                c = mul565(c, 184);
+            }
+            bl_px(&row[x], c, cov_out256);
+        }
+    }
+    fill_ring(bg, CF_CX, CF_CY, 136.0f, 138.4f, rgb565(52, 56, 62), (int)(0.95f * 256.0f));
+    /* 8 颗六角螺丝（r=148，落在八边形平面内） */
+    for (int k = 0; k < 8; k++) {
+        float ang = (float)k * 45.0f;
+        pt_t sc = polar(ang, 148.0f);
+        float p1[12], p2[12];
+        for (int j = 0; j < 6; j++) {
+            float a = (ang + 30.0f + (float)j * 60.0f) * (CF_PI / 180.0f);
+            p1[j * 2] = sc.x + cosf(a) * 7.2f;
+            p1[j * 2 + 1] = sc.y + sinf(a) * 7.2f;
+            p2[j * 2] = sc.x + cosf(a) * 6.2f;
+            p2[j * 2 + 1] = sc.y + sinf(a) * 6.2f;
+        }
+        poly(bg, p1, 6, rgb565(52, 56, 60), 256);
+        poly(bg, p2, 6, rgb565(192, 197, 200), 256);
+        fill_disc(bg, sc.x, sc.y, 2.7f, rgb565(34, 38, 42), 256);
+        fill_disc(bg, sc.x - 0.8f, sc.y - 0.8f, 1.1f, rgb565(150, 156, 160), 180);
+    }
+    const uint16_t steel = rgb565(190, 197, 202), lume = rgb565(205, 224, 240);
+    for (int h = 1; h < 12; h++) {
+        if (h == 3) {
+            continue;
+        }
+        bake_rect_marker(bg, (float)h * 30.0f, 102.0f, 126.0f, 4.5f, steel, lume, 1.8f);
+    }
+    bake_bar_marker(bg, 0.0f, 104.0f, 126.0f, 4.4f, 3.3f, steel, lume);
+    draw_date(bg, 270.0f, 180.0f, mday, valid, rgb565(156, 163, 169), rgb565(238, 240, 238), rgb565(18, 22, 28));
+}
+
+/* 横纹运动：枕形钢圈 + 横纹盘面合并为单遍扫描（原为两遍 + 内唇第三遍） */
+static void bake_ribbed(uint16_t *bg, int mday, bool valid)
+{
+    init_shared_tables();
+    build_rlut_ribbed();
+    int iy0 = (int)floorf(CF_CY - 170.0f), iy1 = (int)ceilf(CF_CY + 170.0f);
+    if (iy0 < 0) {
+        iy0 = 0;
+    }
+    if (iy1 > CF_H - 1) {
+        iy1 = CF_H - 1;
+    }
+    int ix0 = (int)floorf(CF_CX - 170.0f), ix1 = (int)ceilf(CF_CX + 170.0f);
+    if (ix0 < 0) {
+        ix0 = 0;
+    }
+    if (ix1 > CF_W - 1) {
+        ix1 = CF_W - 1;
+    }
+    const uint32_t s0 = mk_rgb(134, 140, 147), s1 = mk_rgb(198, 204, 210);
+    for (int y = iy0; y <= iy1; y++) {
+        int dy2 = 2 * y - 359;
+        int dy4 = dy2 * dy2;
+        float dy = (float)dy2 * 0.5f;
+        int ay8 = 8 * y + 4 - 1440;
+        if (ay8 < 0) {
+            ay8 = -ay8;
+        }
+        uint16_t cbase = c565(mix_rgb(s0, s1, clampf(dy / 168.0f * 0.5f + 0.5f, 0.0f, 1.0f)));
+        float u = (dy + 78.0f) * (1.0f / 26.0f);
+        int sp_row = (int)(22.0f * fast_rcp(1.0f + u * u * 1.6f) + 0.5f);
+        float phase = dy * 1.9f;
+        float ph = (dy + 3.5f) * (1.0f / 7.0f);
+        ph -= (float)(int)ph;
+        int krow = (int)((1.0f + 0.13f * fast_sin(6.2831853f * ph + 1.5707963f) +
+                          0.05f * fast_sin(12.5663706f * ph + 1.5707963f)) *
+                             256.0f +
+                         0.5f);
+        uint16_t *row = &bg[(size_t)y * CF_W];
+        for (int x = ix0; x <= ix1; x++) {
+            int dx2 = 2 * x - 359;
+            int ax8 = 8 * x + 4 - 1440;
+            if (ax8 < 0) {
+                ax8 = -ax8;
+            }
+            if (ax8 > 1348 || ay8 > 1348) {
+                continue; /* |dx| 或 |dy| > 168.5 */
+            }
+            int s8o = -100000, covout = 256;
+            if (ax8 > 896 || ay8 > 896) {
+                s8o = rrect_s8(ax8, ay8, 1344, 448);
+                if (s8o > 4) {
+                    continue;
+                }
+                covout = 128 - 32 * s8o;
+                if (covout > 256) {
+                    covout = 256;
+                }
+            }
+            int s8d = -100000;
+            if (ax8 > 736 || ay8 > 736) {
+                s8d = rrect_s8(ax8, ay8, 1088, 352);
+            }
+            /* 钢圈部分：s_dial >= -0.5（s8d >= -4） */
+            if (s8d >= -4) {
+                int covin = s8d >= 4 ? 256 : (128 + 32 * s8d);
+                int al = (covout * covin) >> 8;
+                if (al > 0) {
+                    int k256 = (int)((1.0f + 0.028f * fast_sin(phase + s_ph[x])) * 256.0f + 0.5f);
+                    uint16_t c = mul565(cbase, k256);
+                    c = add565(c, sp_row, sp_row, sp_row);
+                    if (s8o > -20) { /* -s_out < 2.5 */
+                        c = add565(c, 20, 22, 24);
+                    }
+                    if (s8d > -36) { /* -s_dial < 4.5 */
+                        int t256 = (36 + s8d) * 256 / 24;
+                        if (t256 > 256) {
+                            t256 = 256;
+                        }
+                        c = mix565(c, rgb565(26, 29, 35), t256);
+                    }
+                    bl_px(&row[x], c, al);
+                }
+            }
+            /* 盘面部分：s_dial < 0.5（s8d < 4） */
+            if (s8d < 4) {
+                int cov = s8d <= -4 ? 256 : (128 - 32 * s8d);
+                uint16_t c = s_rlut[(dx2 * dx2 + dy4) >> 6];
+                c = mul565(c, krow);
+                c = pk565(((c >> 11) & 0x1F) + s_spec_r[x], ((c >> 5) & 0x3F) + s_spec_g[x],
+                          (c & 0x1F) + s_spec_b[x]);
+                bl_px(&row[x], c, cov);
+                if (s8d > -19) { /* 内唇暗线：s > -2.4 */
+                    int lo = s8d + 19, hi = 4 - s8d;
+                    int cv8 = lo < hi ? lo : hi;
+                    if (cv8 > 8) {
+                        cv8 = 8;
+                    }
+                    bl_px(&row[x], rgb565(6, 14, 24), cv8 * 24);
+                }
+            }
+        }
+    }
+    const uint16_t steel = rgb565(190, 197, 202), lume = rgb565(200, 220, 242);
+    for (int h = 1; h < 12; h++) {
+        if (h == 3) {
+            continue;
+        }
+        bake_bar_marker(bg, (float)h * 30.0f, 98.0f, 126.0f, 4.2f, 2.5f, steel, lume);
+    }
+    bake_bar_marker(bg, 0.0f, 98.0f, 128.0f, 4.4f, 2.7f, steel, lume);
+    draw_date(bg, 268.0f, 180.0f, mday, valid, rgb565(156, 163, 169), rgb565(238, 241, 244), rgb565(14, 18, 24));
+}
+
+void clk_face_bake(int style, int year, int mon, int mday, bool valid)
+{
+    (void)year;
+    (void)mon;
+    uint16_t *bg = ts_bg;
+    if (!bg) {
+        return;
+    }
+    switch (style) {
+    case 0:
+        bake_emerald(bg, mday, valid);
+        break;
+    case 1:
+        bake_panda(bg, mday, valid);
+        break;
+    case 2:
+        bake_octagon(bg, mday, valid);
+        break;
+    default:
+        bake_ribbed(bg, mday, valid);
+        break;
+    }
+}
+
+/* ---------------- 动态指针（写入 ts_fb 并标脏） ---------------- */
+static void dirty_seg(float x0, float y0, float x1, float y1, float w)
+{
+    int xa = (int)(fminf(x0, x1) - w - 2.0f);
+    int xb = (int)(fmaxf(x0, x1) + w + 2.0f) + 1;
+    int ya = (int)(fminf(y0, y1) - w - 2.0f);
+    int yb = (int)(fmaxf(y0, y1) + w + 2.0f) + 1;
+    if (xa < 0) {
+        xa = 0;
+    }
+    if (ya < 0) {
+        ya = 0;
+    }
+    if (xb > CF_W - 1) {
+        xb = CF_W - 1;
+    }
+    if (yb > CF_H - 1) {
+        yb = CF_H - 1;
+    }
+    if (xb >= xa && yb >= ya) {
+        ts_add_rect(xa, ya, xb - xa + 1, yb - ya + 1);
+    }
+}
+
+static void dirty_disc(float cx, float cy, float r)
+{
+    int xa = (int)(cx - r) - 1, xb = (int)(cx + r) + 1;
+    int ya = (int)(cy - r) - 1, yb = (int)(cy + r) + 1;
+    if (xa < 0) {
+        xa = 0;
+    }
+    if (ya < 0) {
+        ya = 0;
+    }
+    if (xb > CF_W - 1) {
+        xb = CF_W - 1;
+    }
+    if (yb > CF_H - 1) {
+        yb = CF_H - 1;
+    }
+    if (xb >= xa && yb >= ya) {
+        ts_add_rect(xa, ya, xb - xa + 1, yb - ya + 1);
+    }
+}
+
+static void hand_caps(float ang, float back, float tip, float w0, float w1, uint16_t col, bool lume, float lw,
+                      float ls, float le, uint16_t lumec, float dw)
+{
+    pt_t a = polar(ang, -back), b = polar(ang, tip);
+    capsule(ts_fb, a.x, a.y, b.x, b.y, w0, w1, col, 256);
+    if (lume) {
+        pt_t c = polar(ang, ls), d = polar(ang, le);
+        capsule(ts_fb, c.x, c.y, d.x, d.y, lw, lw, lumec, 256);
+    }
+    dirty_seg(a.x, a.y, b.x, b.y, dw);
+}
+
+void clk_face_draw(int style, int hh, int mm, int ss, bool valid)
+{
+    if (style < 0 || style >= CLK_STYLE_COUNT) {
+        style = 0;
+    }
+    if (!valid) {
+        hh = 10;
+        mm = 10;
+        ss = 0;
+    }
+    float ah = ((float)(hh % 12) + (float)mm / 60.0f + (float)ss / 3600.0f) * 30.0f;
+    float am = ((float)mm + (float)ss / 60.0f) * 6.0f;
+    float as = (float)ss * 6.0f;
+
+    if (style == 0) {
+        const uint16_t lume = rgb565(207, 233, 214);
+        const uint16_t steel = rgb565(214, 222, 221);
+        const uint16_t lsec = rgb565(226, 244, 228);
+        hand_caps(ah, 16.0f, 78.0f, 4.0f, 2.5f, steel, true, 1.5f, 8.0f, 68.0f, lume, 5.5f);
+        hand_caps(am, 18.0f, 112.0f, 3.0f, 1.75f, steel, true, 1.2f, 10.0f, 102.0f, lume, 4.5f);
+        hand_caps(as, 24.0f, 134.0f, 0.8f, 0.8f, lsec, false, 0.0f, 0.0f, 0.0f, 0, 2.6f);
+        pt_t bp = polar(as, 134.0f);
+        fill_disc(ts_fb, bp.x, bp.y, 4.0f, rgb565(236, 246, 232), 256);
+        dirty_disc(bp.x, bp.y, 5.0f);
+        fill_disc(ts_fb, CF_CX, CF_CY, 5.5f, rgb565(192, 202, 200), 256);
+        fill_disc(ts_fb, CF_CX, CF_CY, 2.7f, lume, 256);
+        dirty_disc(CF_CX, CF_CY, 6.5f);
+    } else if (style == 1) {
+        const uint16_t hcol = rgb565(16, 18, 20);
+        const uint16_t lume2 = rgb565(242, 242, 236);
+        const uint16_t lsec = rgb565(224, 72, 46);
+        hand_caps(ah, 16.0f, 76.0f, 3.5f, 2.25f, hcol, true, 1.25f, 4.0f, 66.0f, lume2, 5.0f);
+        hand_caps(am, 18.0f, 110.0f, 2.75f, 1.6f, hcol, true, 1.0f, 2.0f, 100.0f, lume2, 4.2f);
+        hand_caps(as, 26.0f, 132.0f, 0.7f, 0.7f, lsec, false, 0.0f, 0.0f, 0.0f, 0, 2.6f);
+        fill_disc(ts_fb, CF_CX, CF_CY, 6.2f, rgb565(170, 175, 175), 256);
+        fill_disc(ts_fb, CF_CX, CF_CY, 5.0f, rgb565(18, 20, 22), 256);
+        dirty_disc(CF_CX, CF_CY, 7.0f);
+        const float sx[3] = {114.0f, 180.0f, 246.0f};
+        const float sy[3] = {180.0f, 246.0f, 180.0f};
+        float angs[3] = {as, am, ((float)hh + (float)mm / 60.0f) / 24.0f * 360.0f};
+        const float lens[3] = {28.0f, 26.0f, 24.0f};
+        const float backs[3] = {6.0f, 6.0f, 5.0f};
+        for (int i = 0; i < 3; i++) {
+            float rad = angs[i] * (CF_PI / 180.0f);
+            float ux = sinf(rad), uy = -cosf(rad);
+            float x0 = sx[i] - ux * backs[i], y0 = sy[i] - uy * backs[i];
+            float x1 = sx[i] + ux * lens[i], y1 = sy[i] + uy * lens[i];
+            capsule(ts_fb, x0, y0, x1, y1, 0.85f, 0.85f, rgb565(228, 226, 216), 256);
+            fill_disc(ts_fb, sx[i], sy[i], 2.4f, rgb565(170, 174, 174), 256);
+            fill_disc(ts_fb, sx[i], sy[i], 1.2f, rgb565(30, 32, 34), 256);
+            dirty_seg(x0, y0, x1, y1, 3.0f);
+        }
+    } else if (style == 2) {
+        const uint16_t steel = rgb565(217, 223, 225);
+        const uint16_t lume2 = rgb565(205, 224, 240);
+        const uint16_t lsec = rgb565(245, 250, 252);
+        hand_caps(ah, 16.0f, 76.0f, 3.5f, 2.5f, steel, true, 1.4f, 6.0f, 68.0f, lume2, 5.0f);
+        hand_caps(am, 18.0f, 112.0f, 2.75f, 1.9f, steel, true, 1.2f, 4.0f, 102.0f, lume2, 4.2f);
+        hand_caps(as, 22.0f, 132.0f, 0.8f, 0.8f, lsec, false, 0.0f, 0.0f, 0.0f, 0, 2.6f);
+        fill_disc(ts_fb, CF_CX, CF_CY, 5.2f, rgb565(200, 208, 212), 256);
+        fill_disc(ts_fb, CF_CX, CF_CY, 2.2f, rgb565(120, 128, 132), 256);
+        dirty_disc(CF_CX, CF_CY, 6.2f);
+    } else {
+        const uint16_t steel = rgb565(217, 223, 225);
+        const uint16_t lume2 = rgb565(200, 220, 242);
+        const uint16_t lsec = rgb565(245, 250, 252);
+        hand_caps(ah, 16.0f, 78.0f, 4.25f, 4.25f, steel, true, 1.8f, 4.0f, 68.0f, lume2, 6.0f);
+        hand_caps(am, 18.0f, 112.0f, 3.25f, 3.25f, steel, true, 1.4f, 2.0f, 102.0f, lume2, 5.0f);
+        hand_caps(as, 22.0f, 132.0f, 0.7f, 0.7f, lsec, false, 0.0f, 0.0f, 0.0f, 0, 2.6f);
+        pt_t bp = polar(as, -17.0f);
+        fill_disc(ts_fb, bp.x, bp.y, 3.0f, lsec, 256);
+        dirty_disc(bp.x, bp.y, 4.0f);
+        fill_disc(ts_fb, CF_CX, CF_CY, 5.0f, rgb565(205, 212, 216), 256);
+        fill_disc(ts_fb, CF_CX, CF_CY, 2.0f, rgb565(90, 96, 102), 256);
+        dirty_disc(CF_CX, CF_CY, 6.0f);
+    }
+}

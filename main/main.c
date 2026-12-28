@@ -214,24 +214,55 @@ static gesture_t s_gest;
 static bool s_gest_inited;
 static volatile bool s_touch_down;
 
+/* 时钟页 HUD：HH:MM:SS 星期（未校时提示） */
+static void show_clock_hud(void)
+{
+    char buf[32];
+    if (ts_time_valid()) {
+        int y, mo, d, hh, mm, ss, wd;
+        ts_time_civil(&y, &mo, &d, &hh, &mm, &ss, &wd);
+        static const char *const wd_s[7] = {"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"};
+        snprintf(buf, sizeof(buf), "%02d:%02d:%02d %s", hh, mm, ss, wd_s[wd % 7]);
+    } else {
+        snprintf(buf, sizeof(buf), "时间未设置");
+    }
+    ts_hud_show(buf);
+}
+
 static void on_gesture_event(gesture_event_t ev, float x, float y, int64_t dur_ms)
 {
+    bool clock = ts_content_is_clock();
     switch (ev) {
-    case GEST_TAP: {
-        int n = ts_feed(x, y, 3);
-        ts_touch_release(x, y, 0);
-        ESP_LOGI(TAG, "TOUCH tap %lldms -> feed %d at x=%.0f y=%.0f", (long long)dur_ms, n, x, y);
+    case GEST_TAP:
+        if (clock) {
+            show_clock_hud();
+            ts_touch_release(x, y, 0);
+            ESP_LOGI(TAG, "TOUCH tap %lldms -> clock time hud (x=%.0f y=%.0f)", (long long)dur_ms, x, y);
+        } else {
+            int n = ts_feed(x, y, 3);
+            ts_touch_release(x, y, 0);
+            ESP_LOGI(TAG, "TOUCH tap %lldms -> feed %d at x=%.0f y=%.0f", (long long)dur_ms, n, x, y);
+        }
         break;
-    }
     case GEST_DOUBLE_TAP:
+        if (clock) {
+            ESP_LOGI(TAG, "TOUCH double-tap %lldms -> ignored in clock content", (long long)dur_ms);
+            break;
+        }
         ts_scare(x, y);
         ts_touch_release(x, y, 4);
         ESP_LOGI(TAG, "TOUCH double-tap %lldms -> scare at x=%.0f y=%.0f", (long long)dur_ms, x, y);
         break;
     case GEST_LONG_PRESS:
-        ts_set_paused(!ts_is_paused());
-        ts_touch_release(x, y, 2);
-        ESP_LOGI(TAG, "TOUCH long press %lldms -> %s", (long long)dur_ms, ts_is_paused() ? "paused" : "resumed");
+        if (clock) {
+            ts_clock_style_step(1);
+            ts_touch_release(x, y, 2);
+            ESP_LOGI(TAG, "TOUCH long press %lldms -> next clock style", (long long)dur_ms);
+        } else {
+            ts_set_paused(!ts_is_paused());
+            ts_touch_release(x, y, 2);
+            ESP_LOGI(TAG, "TOUCH long press %lldms -> %s", (long long)dur_ms, ts_is_paused() ? "paused" : "resumed");
+        }
         break;
     case GEST_SWIPE_LEFT:
         ts_bg_step(1);
@@ -244,12 +275,14 @@ static void on_gesture_event(gesture_event_t ev, float x, float y, int64_t dur_m
         ESP_LOGI(TAG, "TOUCH swipe RIGHT %lldms -> bg prev (at x=%.0f y=%.0f)", (long long)dur_ms, x, y);
         break;
     case GEST_SWIPE_UP:
-        ts_touch_release(x, y, -1);
-        ESP_LOGI(TAG, "TOUCH swipe UP %lldms -> content next (pending M3.14)", (long long)dur_ms);
+        ts_content_step(1);
+        ts_touch_release(x, y, 3);
+        ESP_LOGI(TAG, "TOUCH swipe UP %lldms -> content next", (long long)dur_ms);
         break;
     case GEST_SWIPE_DOWN:
-        ts_touch_release(x, y, -1);
-        ESP_LOGI(TAG, "TOUCH swipe DOWN %lldms -> content prev (pending M3.14)", (long long)dur_ms);
+        ts_content_step(-1);
+        ts_touch_release(x, y, 3);
+        ESP_LOGI(TAG, "TOUCH swipe DOWN %lldms -> content prev", (long long)dur_ms);
         break;
     default:
         break;
@@ -353,7 +386,7 @@ void app_gesture_info(void)
         printf("gesture: state down=%d locked=%d consumed=%d x=%.0f y=%.0f\n", s_gest.down ? 1 : 0,
                s_gest.locked, s_gest.consumed ? 1 : 0, s_gest.x, s_gest.y);
     }
-    printf("gesture: sim <tap|double|long|left|right|up|down>; real gestures -> tap/double-tap(scare)/long(pause)/left-right(bg)/up-down(content M3.14)\n");
+    printf("gesture: sim <tap|double|long|left|right|up|down>; real gestures -> tap/double-tap(scare)/long(pause or clock style)/left-right(bg)/up-down(content)\n");
 }
 
 void app_gesture_sim(const char *what)
@@ -456,8 +489,13 @@ static void tank_task(void *arg)
         /* BOOT 键（GPIO0）：短按撒食，长按 1.2s 切下一主题 */
         bsp_btn_event_t ev = bsp_button_poll();
         if (ev == BSP_BTN_SHORT) {
-            int n = ts_feed_auto(4);
-            ESP_LOGI(TAG, "BOOT short -> feed %d", n);
+            if (ts_content_is_clock()) {
+                show_clock_hud();
+                ESP_LOGI(TAG, "BOOT short -> clock time hud");
+            } else {
+                int n = ts_feed_auto(4);
+                ESP_LOGI(TAG, "BOOT short -> feed %d", n);
+            }
         } else if (ev == BSP_BTN_LONG) {
             ts_theme_next();
             ESP_LOGI(TAG, "BOOT long -> next theme");
@@ -500,6 +538,9 @@ static void tank_task(void *arg)
         } else if (ts_is_ready()) {
             ts_step(dt);
             tr_flush();
+            if (ts_clock_idle()) {
+                vTaskDelay(1); /* 时钟页空闲：让出 CPU（约 10 ms 醒一次检查秒变/触摸） */
+            }
         } else {
             render_pattern(PAT_IDLE, 0);
             vTaskDelay(pdMS_TO_TICKS(50));
@@ -580,7 +621,7 @@ void app_print_info(void)
                ts_theme_count(), ts.theme, ts_theme_name(ts.theme_idx), ts_theme_bg(ts.theme_idx),
                ts.rotate_sec, ts.rotate_enabled ? "on" : "off");
     }
-    printf("input     : BOOT=IO%d ready=%d (short=feed, long=next bg); touch tap=feed double-tap=scare left/right=bg up/down=content long2s=pause\n",
+    printf("input     : BOOT=IO%d ready=%d (short=feed/clock time hud, long=next bg); touch tap=feed/clock time hud, double-tap=scare(aquarium), left/right=bg, up/down=content, long2s=pause(aquarium)/next clock style\n",
            PIN_BUTTON_BOOT, bsp_button_is_ready() ? 1 : 0);
     printf("assets    : ready=%d, count=%d (%s)\n", ta_is_ready() ? 1 : 0, ta_count(),
            ta_is_ready() ? "AQAS" : "none");
